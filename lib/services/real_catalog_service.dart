@@ -1,0 +1,1130 @@
+/// Layanan katalog nyata Pilem M0 — [RealCatalogService].
+///
+/// Menjalankan pencarian/detail/stream PARALEL ke provider aktif
+/// (MovieBox utama + 4KHDHub cadangan), hasil pertama yang valid dipakai,
+/// yang gagal dicatat di `providers.last_error` dan dilempar sebagai
+/// [ProviderException] berbahasa Indonesia yang ramah. Hasil cadangan
+/// tampil dengan lencana providernya (field `provider` di model).
+///
+/// Cache lewat [CacheRepository]: search 24 jam, details 12 jam,
+/// streams dinamis 1 mnt–2 jam mengikuti `expiresAt` token, captions
+/// 24 jam, homepage/browse 1 jam. `refreshStreams` melewati cache stream.
+/// Judul/detail/rilis disimpan juga ke tabel `titles`/`releases`/
+/// `mirrors`/`subtitles`/`tmdb_metadata` bila ada (best-effort —
+///
+/// kegagalan tulis DB tidak pernah menggagalkan katalog).
+///
+/// `catalogServiceProvider` default TETAP [FakeCatalogService] — pengalihan
+/// ke layanan nyata dilakukan di langkah integrasi lewat override
+/// [realCatalogServiceProvider] di `ProviderScope`.
+library;
+
+// ignore_for_file: prefer_initializing_formals
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:drift/drift.dart';
+import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../data/app_database.dart';
+import '../data/repositories.dart';
+import '../models/catalog.dart';
+import 'fourkhdhub_client.dart';
+import 'moviebox_client.dart';
+import 'provider_helpers.dart';
+import 'tmdb_client.dart';
+
+// ---------------------------------------------------------------------------
+// Serialisasi JSON untuk CacheRepository
+// ---------------------------------------------------------------------------
+
+Map<String, dynamic> titleToJson(Title t) => {
+  'provider': t.provider,
+  'subjectId': t.subjectId,
+  'mediaType': t.mediaType.dbValue,
+  'title': t.title,
+  'originalTitle': t.originalTitle,
+  'releaseYear': t.releaseYear,
+  'overview': t.overview,
+  'posterUrl': t.posterUrl,
+  'backdropUrl': t.backdropUrl,
+  'imdbRating': t.imdbRating,
+  'durationSeconds': t.durationSeconds,
+  'genres': t.genres,
+  'qualityBadges': t.qualityBadges,
+  'tmdbId': t.tmdbId,
+  'seasonCount': t.seasonCount,
+};
+
+Title titleFromJson(Map<String, dynamic> json) => Title(
+  provider: json['provider'] as String? ?? 'moviebox',
+  subjectId: json['subjectId'] as String? ?? '',
+  mediaType: MediaType.fromDbValue(json['mediaType'] as String? ?? 'movie'),
+  title: json['title'] as String? ?? 'Unknown',
+  originalTitle: json['originalTitle'] as String?,
+  releaseYear: (json['releaseYear'] as num?)?.toInt(),
+  overview: json['overview'] as String?,
+  posterUrl: json['posterUrl'] as String?,
+  backdropUrl: json['backdropUrl'] as String?,
+  imdbRating: (json['imdbRating'] as num?)?.toDouble(),
+  durationSeconds: (json['durationSeconds'] as num?)?.toInt(),
+  genres: (json['genres'] as List?)?.whereType<String>().toList() ?? const [],
+  qualityBadges:
+      (json['qualityBadges'] as List?)?.whereType<String>().toList() ??
+      const [],
+  tmdbId: (json['tmdbId'] as num?)?.toInt(),
+  seasonCount: (json['seasonCount'] as num?)?.toInt(),
+);
+
+Map<String, dynamic> titleDetailsToJson(TitleDetails d) => {
+  'title': titleToJson(d.title),
+  'seasons': d.seasons
+      .map(
+        (s) => {
+          'number': s.number,
+          'name': s.name,
+          'episodes': s.episodes
+              .map(
+                (e) => {
+                  'number': e.number,
+                  'title': e.title,
+                  'overview': e.overview,
+                  'durationSeconds': e.durationSeconds,
+                  'stillUrl': e.stillUrl,
+                  'airDate': e.airDate,
+                },
+              )
+              .toList(),
+        },
+      )
+      .toList(),
+  'audioTracks': d.audioTracks
+      .map(
+        (a) => {
+          'subjectId': a.subjectId,
+          'language': a.language,
+          'label': a.label,
+          'isDefault': a.isDefault,
+        },
+      )
+      .toList(),
+};
+
+TitleDetails titleDetailsFromJson(Map<String, dynamic> json) {
+  final seasons = <Season>[];
+  final seasonsRaw = json['seasons'];
+  if (seasonsRaw is List) {
+    for (final seasonRaw in seasonsRaw) {
+      if (seasonRaw is! Map) continue;
+      final map = Map<String, dynamic>.from(seasonRaw);
+      final episodes = <Episode>[];
+      final episodesRaw = map['episodes'];
+      if (episodesRaw is List) {
+        for (final episodeRaw in episodesRaw) {
+          if (episodeRaw is! Map) continue;
+          final e = Map<String, dynamic>.from(episodeRaw);
+          episodes.add(
+            Episode(
+              number: (e['number'] as num?)?.toInt() ?? 0,
+              title: e['title'] as String?,
+              overview: e['overview'] as String?,
+              durationSeconds: (e['durationSeconds'] as num?)?.toInt(),
+              stillUrl: e['stillUrl'] as String?,
+              airDate: e['airDate'] as String?,
+            ),
+          );
+        }
+      }
+      seasons.add(
+        Season(
+          number: (map['number'] as num?)?.toInt() ?? 0,
+          name: map['name'] as String?,
+          episodes: episodes,
+        ),
+      );
+    }
+  }
+  final audioTracks = <AudioTrack>[];
+  final tracksRaw = json['audioTracks'];
+  if (tracksRaw is List) {
+    for (final trackRaw in tracksRaw) {
+      if (trackRaw is! Map) continue;
+      final a = Map<String, dynamic>.from(trackRaw);
+      audioTracks.add(
+        AudioTrack(
+          subjectId: a['subjectId'] as String? ?? '',
+          language: a['language'] as String? ?? '',
+          label: a['label'] as String? ?? '',
+          isDefault: a['isDefault'] as bool? ?? false,
+        ),
+      );
+    }
+  }
+  return TitleDetails(
+    title: titleFromJson(
+      Map<String, dynamic>.from(json['title'] as Map),
+    ),
+    seasons: seasons,
+    audioTracks: audioTracks,
+  );
+}
+
+Map<String, dynamic> releaseToJson(Release r) => {
+  'provider': r.provider,
+  'filename': r.filename,
+  'quality': r.quality.dbValue,
+  'codec': r.codec,
+  'sizeBytes': r.sizeBytes,
+  'isDash': r.isDash,
+  'seasonNumber': r.seasonNumber,
+  'episodeNumber': r.episodeNumber,
+  'resourceId': r.resourceId,
+  'expiresAt': r.expiresAt,
+  'mirrors': r.mirrors
+      .map(
+        (m) => {
+          'label': m.label,
+          'resolverUrl': m.resolverUrl,
+          'isDirect': m.isDirect,
+          'headers': m.headers,
+        },
+      )
+      .toList(),
+};
+
+Release releaseFromJson(Map<String, dynamic> json) {
+  final mirrors = <Mirror>[];
+  final mirrorsRaw = json['mirrors'];
+  if (mirrorsRaw is List) {
+    for (final mirrorRaw in mirrorsRaw) {
+      if (mirrorRaw is! Map) continue;
+      final m = Map<String, dynamic>.from(mirrorRaw);
+      final headers = <String, String>{};
+      final headersRaw = m['headers'];
+      if (headersRaw is Map) {
+        for (final entry in headersRaw.entries) {
+          headers[entry.key.toString()] = entry.value.toString();
+        }
+      }
+      mirrors.add(
+        Mirror(
+          label: m['label'] as String? ?? 'Direct',
+          resolverUrl: m['resolverUrl'] as String? ?? '',
+          isDirect: m['isDirect'] as bool? ?? false,
+          headers: headers,
+        ),
+      );
+    }
+  }
+  return Release(
+    provider: json['provider'] as String? ?? 'moviebox',
+    filename: json['filename'] as String? ?? 'Unknown Release',
+    quality: ReleaseQuality.fromDbValue(json['quality'] as String?),
+    codec: json['codec'] as String?,
+    sizeBytes: (json['sizeBytes'] as num?)?.toInt(),
+    isDash: json['isDash'] as bool? ?? false,
+    seasonNumber: (json['seasonNumber'] as num?)?.toInt(),
+    episodeNumber: (json['episodeNumber'] as num?)?.toInt(),
+    resourceId: json['resourceId'] as String?,
+    expiresAt: (json['expiresAt'] as num?)?.toInt(),
+    mirrors: mirrors,
+  );
+}
+
+Map<String, dynamic> subtitleToJson(SubtitleTrack s) => {
+  'name': s.name,
+  'url': s.url,
+  'language': s.language,
+  'format': s.format.dbValue,
+};
+
+SubtitleTrack subtitleFromJson(Map<String, dynamic> json) =>
+    SubtitleTrack(
+      name: json['name'] as String? ?? 'Unknown',
+      url: json['url'] as String? ?? '',
+      language: json['language'] as String?,
+      format: SubtitleFormat.fromDbValue(json['format'] as String?),
+    );
+
+// ---------------------------------------------------------------------------
+// Layanan
+// ---------------------------------------------------------------------------
+
+class RealCatalogService implements CatalogService {
+  RealCatalogService({
+    required MovieBoxClient movieBox,
+    required FourKHdHubClient fourkHub,
+    required TmdbClient tmdb,
+    required CacheRepository cache,
+    required AppDatabase db,
+    this.providerTimeout = const Duration(seconds: 25),
+  }) : _movieBox = movieBox,
+       _fourkHub = fourkHub,
+       _tmdb = tmdb,
+       _cache = cache,
+       _db = db;
+
+  final MovieBoxClient _movieBox;
+  final FourKHdHubClient _fourkHub;
+  final TmdbClient _tmdb;
+  final CacheRepository _cache;
+  final AppDatabase _db;
+
+  /// Timeout per provider untuk panggilan paralel.
+  final Duration providerTimeout;
+
+  // -- cache ---------------------------------------------------------------
+
+  Future<String?> _readCache(String namespace, String key) async {
+    try {
+      return await _cache.get(namespace, key);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _writeCache(
+    String namespace,
+    String key,
+    String payload,
+    Duration ttl,
+  ) async {
+    try {
+      await _cache.put(namespace, key, payload, ttl: ttl);
+    } catch (_) {
+      // Cache gagal — katalog tetap jalan tanpa cache.
+    }
+  }
+
+  List<T>? _decodeList<T>(
+    String raw,
+    T Function(Map<String, dynamic>) fromJson,
+  ) {
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return null;
+      return decoded
+          .whereType<Map>()
+          .map((m) => fromJson(Map<String, dynamic>.from(m)))
+          .toList();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  T? _decodeObject<T>(
+    String raw,
+    T Function(Map<String, dynamic>) fromJson,
+  ) {
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      return fromJson(Map<String, dynamic>.from(decoded));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // -- provider aktif ------------------------------------------------------
+
+  /// Daftar kunci provider aktif dari tabel `providers` (urut sort_order).
+  /// Fallback ke keduanya bila DB tidak bisa dibaca.
+  Future<List<String>> _activeProviderKeys() async {
+    try {
+      final rows =
+          await (_db.select(_db.providers)
+                ..orderBy([
+                  (t) => OrderingTerm.asc(t.sortOrder),
+                ]))
+              .get();
+      final active = rows
+          .where((r) => r.enabled)
+          .map((r) => r.providerKey)
+          .where((k) => k == 'moviebox' || k == '4khdhub')
+          .toList();
+      if (active.isNotEmpty) return active;
+    } catch (_) {
+      // Fallback di bawah.
+    }
+    return const ['moviebox', '4khdhub'];
+  }
+
+  Future<void> _recordError(String key, String message) async {
+    try {
+      await (_db.update(
+        _db.providers,
+      )..where((t) => t.providerKey.equals(key))).write(
+        ProvidersCompanion(
+          lastError: Value(message),
+          updatedAt: Value(DateTime.now().millisecondsSinceEpoch),
+        ),
+      );
+    } catch (_) {
+      // Pencatatan error tidak boleh menggagalkan katalog.
+    }
+  }
+
+  // -- CatalogService ------------------------------------------------------
+
+  @override
+  Future<List<Title>> searchTitles(String query, {int page = 1}) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return const [];
+    final cacheKey = 'q=${Uri.encodeComponent(trimmed)}|p=$page';
+    final cachedRaw = await _readCache('search', cacheKey);
+    if (cachedRaw != null) {
+      final cached = _decodeList(cachedRaw, titleFromJson);
+      if (cached != null) return cached;
+    }
+
+    final active = await _activeProviderKeys();
+    if (active.isEmpty) {
+      throw const ProviderException(
+        providerKey: 'moviebox',
+        userMessage:
+            'Tidak ada provider aktif. Aktifkan MovieBox atau 4KHDHub '
+            'di Pengaturan.',
+      );
+    }
+
+    final results = await Future.wait(
+      active.map((key) async {
+        try {
+          if (key == '4khdhub' && page > 1) {
+            // 4KHDHub tanpa paginasi — hanya halaman pertama.
+            return (
+              key: key,
+              titles: const <Title>[],
+              error: null as Object?,
+            );
+          }
+          final List<Title> titles;
+          if (key == 'moviebox') {
+            titles = await _movieBox
+                .search(trimmed, page: page)
+                .timeout(providerTimeout);
+          } else {
+            titles = await _fourkHub.search(trimmed).timeout(providerTimeout);
+          }
+          return (key: key, titles: titles, error: null as Object?);
+        } catch (e) {
+          return (key: key, titles: const <Title>[], error: e);
+        }
+      }),
+    );
+
+    final merged = <Title>[];
+    final seen = <String>{};
+    final errors = <ProviderException>[];
+    for (final result in results) {
+      if (result.error != null) {
+        final friendly = result.error is ProviderException
+            ? result.error as ProviderException
+            : ProviderException.unavailable(result.key, result.error);
+        errors.add(friendly);
+        await _recordError(result.key, friendly.userMessage);
+        continue;
+      }
+      for (final title in result.titles) {
+        if (seen.add('${title.provider}|${title.subjectId}')) {
+          merged.add(title);
+        }
+      }
+    }
+
+    if (merged.isEmpty && errors.isNotEmpty) {
+      if (errors.length == 1) throw errors.first;
+      throw ProviderException(
+        providerKey: active.first,
+        userMessage:
+            'Semua provider gagal: ${errors.map((e) => e.userMessage).join(' ')}',
+      );
+    }
+
+    await _writeCache(
+      'search',
+      cacheKey,
+      jsonEncode(merged.map(titleToJson).toList()),
+      const Duration(hours: 24),
+    );
+    await _persistTitles(merged);
+    return merged;
+  }
+
+  @override
+  Future<List<Title>> browse(BrowsePreset preset) async {
+    final cacheKey = preset.name;
+    final cachedRaw = await _readCache('homepage', cacheKey);
+    if (cachedRaw != null) {
+      final cached = _decodeList(cachedRaw, titleFromJson);
+      if (cached != null) return cached;
+    }
+    // Hanya MovieBox yang punya homepage; 4KHDHub tidak.
+    final active = await _activeProviderKeys();
+    if (!active.contains('moviebox')) return const [];
+    List<Title> feed;
+    try {
+      feed = await _movieBox.browse().timeout(providerTimeout);
+    } on ProviderException catch (e) {
+      await _recordError('moviebox', e.userMessage);
+      rethrow;
+    }
+    final sorted = _sortBrowse(feed, preset);
+    await _writeCache(
+      'homepage',
+      cacheKey,
+      jsonEncode(sorted.map(titleToJson).toList()),
+      const Duration(hours: 1),
+    );
+    await _persistTitles(sorted);
+    return sorted;
+  }
+
+  /// Preset kurasi = pengurutan sisi client atas feed tab server.
+  List<Title> _sortBrowse(List<Title> feed, BrowsePreset preset) {
+    final list = List<Title>.from(feed);
+    int byRating(Title a, Title b) =>
+        (b.imdbRating ?? 0).compareTo(a.imdbRating ?? 0);
+    int byYear(Title a, Title b) =>
+        (b.releaseYear ?? 0).compareTo(a.releaseYear ?? 0);
+    switch (preset) {
+      case BrowsePreset.trending:
+        return list; // Urutan feed server apa adanya.
+      case BrowsePreset.topRatedSeries:
+        final series = list
+            .where((t) => t.mediaType == MediaType.series)
+            .toList();
+        series.sort(byRating);
+        return series;
+      case BrowsePreset.topRatedAllTime:
+        list.sort(byRating);
+        return list;
+      case BrowsePreset.topRatedRecent:
+        list.sort((a, b) {
+          final rating = byRating(a, b);
+          return rating != 0 ? rating : byYear(a, b);
+        });
+        return list;
+      case BrowsePreset.latestReleases:
+        list.sort((a, b) {
+          final year = byYear(a, b);
+          return year != 0 ? year : byRating(a, b);
+        });
+        return list;
+      case BrowsePreset.mostWatched:
+        return list; // Metrik popularitas tidak tersedia di model.
+    }
+  }
+
+  @override
+  Future<TitleDetails> getTitleDetails(
+    String provider,
+    String subjectId, {
+    String? audioId,
+  }) async {
+    final cacheKey = '$provider|$subjectId|${audioId ?? ''}';
+    final cachedRaw = await _readCache('details', cacheKey);
+    if (cachedRaw != null) {
+      final cached = _decodeObject(cachedRaw, titleDetailsFromJson);
+      if (cached != null) return cached;
+    }
+
+    TitleDetails details;
+    try {
+      if (provider == 'moviebox') {
+        details = await _movieBox
+            .details(audioId ?? subjectId)
+            .timeout(providerTimeout);
+      } else if (provider == '4khdhub') {
+        details = await _fourkHub.details(subjectId).timeout(providerTimeout);
+      } else {
+        throw ProviderException.notFound(provider);
+      }
+    } on ProviderException catch (e) {
+      await _recordError(provider, e.userMessage);
+      rethrow;
+    }
+
+    // Enrichment TMDB setelah detail (dilewati diam-diam tanpa kunci).
+    final enrichment = await _tmdb.enrich(details);
+    details = enrichment.details;
+    if (enrichment.tmdbId != null && enrichment.rawJson != null) {
+      await _persistTmdb(
+        enrichment.tmdbId!,
+        details.title.mediaType,
+        enrichment.rawJson!,
+      );
+    }
+
+    await _writeCache(
+      'details',
+      cacheKey,
+      jsonEncode(titleDetailsToJson(details)),
+      const Duration(hours: 12),
+    );
+    await _persistDetails(details);
+    return details;
+  }
+
+  @override
+  Future<List<Release>> getStreams(
+    String provider,
+    String subjectId, {
+    int? season,
+    int? episode,
+    String? audioId,
+  }) {
+    return _getStreams(
+      provider,
+      subjectId,
+      season: season,
+      episode: episode,
+      audioId: audioId,
+      bypassCache: false,
+    );
+  }
+
+  @override
+  Future<List<Release>> refreshStreams(
+    String provider,
+    String subjectId, {
+    int? season,
+    int? episode,
+    String? audioId,
+  }) {
+    // Lewati cache stream — ambil token CDN segar.
+    return _getStreams(
+      provider,
+      subjectId,
+      season: season,
+      episode: episode,
+      audioId: audioId,
+      bypassCache: true,
+    );
+  }
+
+  Future<List<Release>> _getStreams(
+    String provider,
+    String subjectId, {
+    int? season,
+    int? episode,
+    String? audioId,
+    required bool bypassCache,
+  }) async {
+    final se = season ?? 0;
+    final ep = episode ?? 0;
+    final cacheKey = '$provider|$subjectId|s${se}e$ep|${audioId ?? ''}';
+    if (!bypassCache) {
+      final cachedRaw = await _readCache('streams', cacheKey);
+      if (cachedRaw != null) {
+        final cached = _decodeList(cachedRaw, releaseFromJson);
+        if (cached != null) return cached;
+      }
+    }
+
+    List<Release> releases;
+    try {
+      if (provider == 'moviebox') {
+        releases = await _movieBox
+            .streams(audioId ?? subjectId, season: se, episode: ep)
+            .timeout(providerTimeout);
+      } else if (provider == '4khdhub') {
+        releases = await _fourkHub
+            .releases(subjectId, season: se, episode: ep)
+            .timeout(providerTimeout);
+      } else {
+        throw ProviderException.notFound(provider);
+      }
+    } on ProviderException catch (e) {
+      await _recordError(provider, e.userMessage);
+      rethrow;
+    }
+
+    // TTL dinamis mengikuti expiresAt token (1 mnt–2 jam); default 30 mnt.
+    var ttl = const Duration(minutes: 30);
+    final expiries = releases
+        .map((r) => r.expiresAt)
+        .whereType<int>()
+        .where((e) => e > DateTime.now().millisecondsSinceEpoch)
+        .toList();
+    if (expiries.isNotEmpty) {
+      final soonest = expiries.reduce((a, b) => a < b ? a : b);
+      final remaining =
+          soonest - DateTime.now().millisecondsSinceEpoch;
+      ttl = Duration(
+        milliseconds: remaining.clamp(
+          const Duration(minutes: 1).inMilliseconds,
+          const Duration(hours: 2).inMilliseconds,
+        ),
+      );
+    }
+    await _writeCache(
+      'streams',
+      cacheKey,
+      jsonEncode(releases.map(releaseToJson).toList()),
+      ttl,
+    );
+    await _persistReleases(provider, subjectId, releases);
+    return releases;
+  }
+
+  @override
+  Future<List<SubtitleTrack>> getSubtitles(
+    String provider,
+    String subjectId,
+    String resourceId,
+  ) async {
+    if (provider == '4khdhub') {
+      // 4KHDHub: tidak ada sumber subtitle yang ditemukan di target.
+      return const [];
+    }
+    if (provider != 'moviebox') {
+      throw ProviderException.notFound(provider);
+    }
+    final cacheKey = '$provider|$subjectId|$resourceId';
+    final cachedRaw = await _readCache('captions', cacheKey);
+    if (cachedRaw != null) {
+      final cached = _decodeList(cachedRaw, subtitleFromJson);
+      if (cached != null) return cached;
+    }
+
+    // Saudara dub dari detail yang sudah ter-cache (tanpa request baru).
+    final siblingIds = <String>[];
+    final detailsRaw = await _readCache(
+      'details',
+      '$provider|$subjectId|',
+    );
+    if (detailsRaw != null) {
+      final details = _decodeObject(detailsRaw, titleDetailsFromJson);
+      if (details != null) {
+        for (final track in details.audioTracks) {
+          if (track.subjectId != subjectId) {
+            siblingIds.add(track.subjectId);
+          }
+        }
+      }
+    }
+
+    List<SubtitleTrack> tracks;
+    try {
+      tracks = await _movieBox
+          .subtitles(
+            subjectId,
+            resourceId,
+            siblingIds: siblingIds,
+          )
+          .timeout(providerTimeout);
+    } on ProviderException catch (e) {
+      await _recordError(provider, e.userMessage);
+      // Subtitle gagal — pemutaran tetap jalan tanpa subtitle.
+      return const [];
+    }
+    await _writeCache(
+      'captions',
+      cacheKey,
+      jsonEncode(tracks.map(subtitleToJson).toList()),
+      const Duration(hours: 24),
+    );
+    return tracks;
+  }
+
+  @override
+  Future<PlaybackSource> resolvePlaybackSource(
+    Release release, {
+    ReleaseQuality? quality,
+    SubtitleTrack? subtitle,
+  }) async {
+    final wanted = quality ?? release.quality;
+    final title = _titleFromRelease(release);
+    if (release.provider == '4khdhub') {
+      FourKResolved resolved;
+      try {
+        resolved = await _fourkHub
+            .resolveRelease(release)
+            .timeout(providerTimeout);
+      } on ProviderException {
+        rethrow;
+      } catch (e) {
+        throw ProviderException(
+          providerKey: '4khdhub',
+          userMessage: 'Tidak ada mirror 4KHDHub yang bisa diputar.',
+          cause: e,
+        );
+      }
+      return PlaybackSource(
+        url: resolved.url,
+        headers: resolved.headers,
+        subtitles: subtitle == null ? const [] : [subtitle],
+        selectedSubtitle: subtitle,
+        maxHeight: null, // 4KHDHub: tanpa DASH.
+        isDash: false,
+        title: title,
+        seasonNumber: release.seasonNumber,
+        episodeNumber: release.episodeNumber,
+      );
+    }
+
+    // MovieBox: mirror pertama sudah URL final (manifest DASH / MP4).
+    final mirror = release.mirrors.isEmpty
+        ? null
+        : release.mirrors.first;
+    if (mirror == null || mirror.resolverUrl.isEmpty) {
+      throw const ProviderException(
+        providerKey: 'moviebox',
+        userMessage: 'Rilis ini tidak punya mirror yang bisa diputar.',
+      );
+    }
+    return PlaybackSource(
+      url: mirror.resolverUrl,
+      headers: mirror.headers,
+      subtitles: subtitle == null ? const [] : [subtitle],
+      selectedSubtitle: subtitle,
+      maxHeight: release.isDash ? maxHeightForQuality(wanted) : null,
+      isDash: release.isDash,
+      title: title,
+      seasonNumber: release.seasonNumber,
+      episodeNumber: release.episodeNumber,
+    );
+  }
+
+  /// Judul minimal dari sebuah rilis (kontrak [CatalogService] tidak
+  /// membawa subjectId di [Release], jadi judul dibangun dari nama file).
+  Title _titleFromRelease(Release release) {
+    return Title(
+      provider: release.provider,
+      subjectId: '',
+      mediaType:
+          release.seasonNumber != null || release.episodeNumber != null
+          ? MediaType.series
+          : MediaType.movie,
+      title: cleanMovieboxTitle(release.filename),
+    );
+  }
+
+  // -- persistensi best-effort ---------------------------------------------
+
+  Future<int?> _titleRowId(String provider, String subjectId) async {
+    try {
+      final row =
+          await (_db.select(_db.titles)..where(
+                (t) =>
+                    t.provider.equals(provider) &
+                    t.subjectId.equals(subjectId),
+              ))
+              .getSingleOrNull();
+      return row?.id;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _persistTitles(List<Title> titles) async {
+    for (final title in titles) {
+      try {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        await _db
+            .into(_db.titles)
+            .insertOnConflictUpdate(
+              TitlesCompanion.insert(
+                provider: title.provider,
+                subjectId: title.subjectId,
+                mediaType: title.mediaType.dbValue,
+                title: title.title,
+                originalTitle: Value(title.originalTitle),
+                releaseYear: Value(title.releaseYear),
+                overview: Value(title.overview),
+                posterUrl: Value(title.posterUrl),
+                backdropUrl: Value(title.backdropUrl),
+                imdbRating: Value(title.imdbRating),
+                durationSeconds: Value(title.durationSeconds),
+                seasonCount: Value(title.seasonCount),
+                genres: Value(
+                  title.genres.isEmpty
+                      ? null
+                      : jsonEncode(title.genres),
+                ),
+                tmdbId: Value(title.tmdbId),
+                fetchedAt: now,
+                createdAt: now,
+                updatedAt: now,
+              ),
+            );
+      } catch (_) {
+        // Best-effort: abaikan kegagalan tulis.
+      }
+    }
+  }
+
+  Future<void> _persistDetails(TitleDetails details) async {
+    try {
+      await _persistTitles([details.title]);
+      final titleId = await _titleRowId(
+        details.title.provider,
+        details.title.subjectId,
+      );
+      if (titleId == null) return;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      await (_db.delete(
+        _db.seasons,
+      )..where((t) => t.titleId.equals(titleId))).go();
+      await (_db.delete(
+        _db.audioTracks,
+      )..where((t) => t.titleId.equals(titleId))).go();
+      for (final season in details.seasons) {
+        final seasonId = await _db
+            .into(_db.seasons)
+            .insert(
+              SeasonsCompanion.insert(
+                titleId: titleId,
+                number: season.number,
+                name: Value(season.name),
+                episodeCount: Value(season.episodes.length),
+                createdAt: now,
+                updatedAt: now,
+              ),
+            );
+        for (final episode in season.episodes) {
+          await _db
+              .into(_db.episodes)
+              .insert(
+                EpisodesCompanion.insert(
+                  seasonId: seasonId,
+                  titleId: titleId,
+                  number: episode.number,
+                  title: Value(episode.title),
+                  overview: Value(episode.overview),
+                  durationSeconds: Value(episode.durationSeconds),
+                  stillUrl: Value(episode.stillUrl),
+                  airDate: Value(episode.airDate),
+                  createdAt: now,
+                  updatedAt: now,
+                ),
+              );
+        }
+      }
+      for (final track in details.audioTracks) {
+        await _db
+            .into(_db.audioTracks)
+            .insert(
+              AudioTracksCompanion.insert(
+                titleId: titleId,
+                subjectId: track.subjectId,
+                language: track.language,
+                label: track.label,
+                isDefault: Value(track.isDefault),
+                createdAt: now,
+                updatedAt: now,
+              ),
+            );
+      }
+    } catch (_) {
+      // Best-effort.
+    }
+  }
+
+  Future<void> _persistReleases(
+    String provider,
+    String subjectId,
+    List<Release> releases,
+  ) async {
+    try {
+      final titleId = await _titleRowId(provider, subjectId);
+      if (titleId == null) return;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      for (final release in releases) {
+        try {
+          final releaseId = await _db
+              .into(_db.releases)
+              .insertOnConflictUpdate(
+                ReleasesCompanion.insert(
+                  titleId: titleId,
+                  provider: provider,
+                  filename: release.filename,
+                  quality: Value(release.quality.dbValue),
+                  codec: Value(release.codec),
+                  sizeBytes: Value(release.sizeBytes),
+                  isDash: Value(release.isDash),
+                  seasonNumber: Value(release.seasonNumber),
+                  episodeNumber: Value(release.episodeNumber),
+                  resourceId: Value(release.resourceId),
+                  fetchedAt: now,
+                  expiresAt: Value(release.expiresAt),
+                  createdAt: now,
+                  updatedAt: now,
+                ),
+              );
+          await (_db.delete(
+            _db.mirrors,
+          )..where((t) => t.releaseId.equals(releaseId))).go();
+          for (var i = 0; i < release.mirrors.length; i++) {
+            final mirror = release.mirrors[i];
+            await _db
+                .into(_db.mirrors)
+                .insert(
+                  MirrorsCompanion.insert(
+                    releaseId: releaseId,
+                    label: mirror.label,
+                    resolverUrl: mirror.resolverUrl,
+                    isDirect: Value(mirror.isDirect),
+                    headers: Value(
+                      mirror.headers.isEmpty
+                          ? null
+                          : jsonEncode(mirror.headers),
+                    ),
+                    sortOrder: Value(i),
+                    createdAt: now,
+                    updatedAt: now,
+                  ),
+                );
+          }
+        } catch (_) {
+          // Satu rilis gagal disimpan — lanjut ke rilis berikutnya.
+        }
+      }
+    } catch (_) {
+      // Best-effort.
+    }
+  }
+
+  Future<void> _persistTmdb(
+    int tmdbId,
+    MediaType mediaType,
+    Map<String, dynamic> rawJson,
+  ) async {
+    try {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final genres = rawJson['genres'];
+      await _db
+          .into(_db.tmdbMetadata)
+          .insertOnConflictUpdate(
+            TmdbMetadataCompanion.insert(
+              tmdbId: tmdbId,
+              mediaType: mediaType.dbValue,
+              title:
+                  (rawJson['title'] as String?) ??
+                  (rawJson['name'] as String?) ??
+                  '',
+              originalTitle: Value(
+                (rawJson['original_title'] as String?) ??
+                    (rawJson['original_name'] as String?),
+              ),
+              overview: Value(rawJson['overview'] as String?),
+              posterPath: Value(rawJson['poster_path'] as String?),
+              backdropPath: Value(rawJson['backdrop_path'] as String?),
+              releaseDate: Value(
+                (rawJson['release_date'] as String?) ??
+                    (rawJson['first_air_date'] as String?),
+              ),
+              voteAverage: Value(
+                (rawJson['vote_average'] as num?)?.toDouble(),
+              ),
+              genres: Value(
+                genres is List ? jsonEncode(genres) : null,
+              ),
+              rawJson: Value(jsonEncode(rawJson)),
+              fetchedAt: now,
+              expiresAt: Value(
+                now + const Duration(days: 30).inMilliseconds,
+              ),
+              createdAt: now,
+              updatedAt: now,
+            ),
+          );
+    } catch (_) {
+      // Best-effort.
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Riverpod
+// ---------------------------------------------------------------------------
+
+/// Materi kunci HMAC-MD5 MovieBox dari variabel lingkungan
+/// `MOVIEBOX_HMAC_KEY_HEX` (hex). Kosong bila tidak diatur — tanda tangan
+/// tetap terformat tapi server akan menolaknya (lihat moviebox_signing).
+List<int> _hmacKeyFromEnvironment() {
+  final hex = Platform.environment['MOVIEBOX_HMAC_KEY_HEX'];
+  if (hex == null || hex.isEmpty) return const [];
+  try {
+    final cleaned = hex.replaceAll(RegExp(r'\s+'), '');
+    if (cleaned.length.isOdd) return const [];
+    return List<int>.generate(
+      cleaned.length ~/ 2,
+      (i) => int.parse(cleaned.substring(i * 2, i * 2 + 2), radix: 16),
+    );
+  } catch (_) {
+    return const [];
+  }
+}
+
+/// Provider layanan katalog nyata (MovieBox + 4KHDHub + TMDB).
+///
+/// Dipakai sebagai override `catalogServiceProvider` di `main.dart`
+/// (langkah integrasi M0). Bukan default provider itu sendiri, supaya
+/// tes tetap bisa memakai [FakeCatalogService] tanpa jaringan.
+final realCatalogServiceProvider = Provider<RealCatalogService>((ref) {
+  final db = ref.watch(appDatabaseProvider);
+  final cache = ref.watch(cacheRepositoryProvider);
+  final settings = ref.watch(settingsRepositoryProvider);
+
+  final movieBox = MovieBoxClient(
+    dio: Dio(
+      BaseOptions(
+        connectTimeout: const Duration(seconds: 3),
+        receiveTimeout: const Duration(seconds: 12),
+      ),
+    ),
+    hmacKey: _hmacKeyFromEnvironment(),
+    loadSession: () async {
+      final raw = await cache.get('moviebox_session', 'visitor');
+      if (raw == null) return null;
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          return Map<String, dynamic>.from(decoded);
+        }
+      } catch (_) {
+        return null;
+      }
+      return null;
+    },
+    saveSession: (json) async {
+      await cache.put(
+        'moviebox_session',
+        'visitor',
+        jsonEncode(json),
+        ttl: const Duration(days: 30),
+      );
+    },
+    clearSession: () async {
+      await cache.purgeNamespace('moviebox_session');
+    },
+  );
+
+  final fourkHub = FourKHdHubClient(
+    dio: Dio(
+      BaseOptions(
+        connectTimeout: const Duration(seconds: 5),
+        receiveTimeout: const Duration(seconds: 20),
+        headers: {'User-Agent': fourKBrowserUserAgent},
+        maxRedirects: 5,
+      ),
+    ),
+  );
+
+  final tmdb = TmdbClient(
+    apiKeyProvider: () => settings.getString('tmdb_api_key'),
+  );
+
+  return RealCatalogService(
+    movieBox: movieBox,
+    fourkHub: fourkHub,
+    tmdb: tmdb,
+    cache: cache,
+    db: db,
+  );
+});
