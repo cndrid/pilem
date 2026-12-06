@@ -75,23 +75,15 @@ flutter pub get
 flutter run -d windows
 ```
 
-Membangun rilis (butuh kunci HMAC MovieBox — lihat bagian bawah):
+Membangun rilis:
 
 ```bash
 # Windows
-flutter build windows --release --dart-define=MOVIEBOX_HMAC_KEY_HEX=<hex>
+flutter build windows --release
 
 # Android (APK)
-flutter build apk --release --dart-define=MOVIEBOX_HMAC_KEY_HEX=<hex>
+flutter build apk --release
 ```
-
-## Kunci HMAC MovieBox
-
-Penyedia MovieBox menandatangani tiap request (HMAC-MD5). Materi kunci **TIDAK** ada di repo ini dan tidak boleh di-hardcode ke kode mana pun.
-
-- Aplikasi membaca kunci dari variabel lingkungan runtime `MOVIEBOX_HMAC_KEY_HEX` (hex lowercase) — lihat `lib/services/real_catalog_service.dart`.
-- Tanpa kunci itu, tanda tangan tetap terformat benar tapi server MovieBox hampir pasti menolak, dan aplikasi otomatis memakai 4KHDHub (failover).
-- Di mesin build, simpan hex di file rahasia **di luar repo** dan ekspor sebagai env var saat `flutter run` / build. Untuk CI, pakai GitHub Secret dengan nama yang sama — jangan pernah commit file kunci.
 
 ## Segera hadir
 
