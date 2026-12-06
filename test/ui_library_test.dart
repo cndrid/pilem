@@ -11,6 +11,7 @@ import 'package:pilem/data/app_database.dart';
 import 'package:pilem/data/repositories.dart';
 import 'package:pilem/design/pilem_theme.dart';
 import 'package:pilem/models/catalog.dart';
+import 'package:pilem/models/subtitle_style.dart';
 import 'package:pilem/screens/favorites_screen.dart';
 import 'package:pilem/screens/history_screen.dart';
 import 'package:pilem/screens/settings_screen.dart';
@@ -360,6 +361,75 @@ void main() {
         contains('dimatikan'),
       );
     });
+
+    testWidgets('jadikan 4KHDHub provider utama tersimpan di Pengaturan', (
+      tester,
+    ) async {
+      final container = await pumpScreen(
+        tester,
+        SettingsScreen(checkForUpdates: neverCalled),
+      );
+
+      await tester.tap(find.text('Sumber Konten'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Utama'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('provider-primary-4khdhub')));
+      await tester.pumpAndSettle();
+
+      expect(container.read(activeProviderProvider), '4khdhub');
+      expect(await settingsRepo.activeProvider, '4khdhub');
+      expect(
+        container.read(toastProvider).last.title,
+        'Provider utama diganti',
+      );
+    });
+
+    testWidgets(
+      'tab Subtitle: kustom warna, bold, persistensi DB, dan reset default',
+      (tester) async {
+        final container = await pumpScreen(
+          tester,
+          SettingsScreen(checkForUpdates: neverCalled),
+        );
+
+        await tester.tap(find.text('Subtitle'));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.textContaining('Contoh tampilan subtitle Pilem'),
+          findsOneWidget,
+        );
+
+        final yellowFinder = find.byKey(const ValueKey('sub-color-yellow'));
+        await tester.ensureVisible(yellowFinder);
+        await tester.tap(yellowFinder);
+        await tester.pumpAndSettle();
+
+        final boldFinder = find.byKey(const ValueKey('sub-bold-switch'));
+        await tester.ensureVisible(boldFinder);
+        await tester.tap(boldFinder);
+        await tester.pumpAndSettle();
+
+        final updated = container.read(subtitleStyleProvider);
+        expect(updated.textColorValue, 0xFFFACC15);
+        expect(updated.bold, isTrue);
+
+        final raw = await settingsRepo.getString(subtitleStyleSettingKey);
+        expect(raw, isNotNull);
+        expect(raw, contains('bold'));
+
+        final resetFinder = find.byKey(const ValueKey('sub-reset-btn'));
+        await tester.ensureVisible(resetFinder);
+        await tester.tap(resetFinder);
+        await tester.pumpAndSettle();
+
+        expect(
+          container.read(subtitleStyleProvider),
+          SubtitleStyleSettings.defaults,
+        );
+      },
+    );
 
     testWidgets('toggle update otomatis tersimpan', (tester) async {
       await pumpScreen(tester, SettingsScreen(checkForUpdates: neverCalled));

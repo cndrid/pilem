@@ -335,6 +335,8 @@ class PlaybackSource {
     this.seasonNumber,
     this.episodeNumber,
     this.resumePosition = Duration.zero,
+    this.availableReleases = const [],
+    this.activeRelease,
   });
 
   /// URL stream final (sudah ter-resolve dari mirror terpilih).
@@ -360,6 +362,13 @@ class PlaybackSource {
 
   /// Posisi lanjut-menonton (nol bila mulai dari awal).
   final Duration resumePosition;
+
+  /// Daftar rilis/kualitas yang tersedia untuk judul/episode ini agar pemutar
+  /// dapat berpindah resolusi secara langsung saat video sedang berjalan.
+  final List<Release> availableReleases;
+
+  /// Rilis yang sedang aktif diputar (bila berasal dari daftar rilis).
+  final Release? activeRelease;
 }
 
 /// Preset katalog kurasi di layar Jelajah (PRD §5.1).

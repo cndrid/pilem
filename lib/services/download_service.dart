@@ -326,14 +326,15 @@ class DownloadService {
       final output = '${result.stdout}\n${result.stderr}';
       final match =
           RegExp(
-            r'Total # of free bytes\s*:\s*(\d+)',
+            r'Total # of free bytes\s*:\s*([\d.,]+)',
           ).firstMatch(output) ??
           RegExp(
-            r'free bytes\s*:\s*(\d+)',
+            r'free bytes\s*:\s*([\d.,]+)',
             caseSensitive: false,
           ).firstMatch(output);
       if (match == null) return null;
-      return int.tryParse(match.group(1)!);
+      final digits = match.group(1)!.replaceAll(RegExp(r'[^0-9]'), '');
+      return int.tryParse(digits);
     } catch (_) {
       return null;
     }

@@ -15,23 +15,28 @@ class HelpScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: PilemColors.bg,
-      body: ListView(
-        padding: const EdgeInsets.all(24),
-        children: const [
-          Text(
-            'Bantuan',
-            style: TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.w600,
-              color: PilemColors.text,
-            ),
-          ),
-          SizedBox(height: 4),
-          Text(
-            'Pintasan keyboard, perintah, dan cara memakai Pilem.',
-            style: TextStyle(fontSize: 14, color: PilemColors.textMuted),
-          ),
-          SizedBox(height: 24),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(16, 24, 16, 24),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: pilemMaxContentWidth),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: const [
+                Text(
+                  'Bantuan',
+                  style: TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w700,
+                    color: PilemColors.text,
+                  ),
+                ),
+                SizedBox(height: 4),
+                Text(
+                  'Pintasan keyboard, perintah, dan cara memakai Pilem.',
+                  style: TextStyle(fontSize: 14, color: PilemColors.textMuted),
+                ),
+                SizedBox(height: 24),
           _HelpSection(
             title: 'Cara memakai Pilem',
             children: [
@@ -125,14 +130,17 @@ class HelpScreen extends StatelessWidget {
                     '(progres 90% atau lebih) tetap ada di Riwayat, tapi tidak '
                     'muncul di Lanjutkan Menonton.',
               ),
-              _HelpNote(
-                text:
-                    'Favorit yang sumbernya sudah tidak ada di provider tetap '
-                    'tampil, tapi tidak bisa dibuka lagi.',
-              ),
-            ],
+                _HelpNote(
+                  text:
+                      'Favorit yang sumbernya sudah tidak ada di provider tetap '
+                      'tampil, tapi tidak bisa dibuka lagi.',
+                ),
+              ],
+            ),
+              ],
+            ),
           ),
-        ],
+        ),
       ),
     );
   }

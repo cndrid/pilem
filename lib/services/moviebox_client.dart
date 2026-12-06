@@ -541,8 +541,53 @@ class MovieBoxClient {
     return _int(stype) == 2 ? MediaType.series : MediaType.movie;
   }
 
+  static String? _normalizeImageUrl(String? raw) {
+    if (raw == null) return null;
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    if (trimmed.startsWith('//')) return 'https:$trimmed';
+    return trimmed;
+  }
+
+  static List<String> _parseGenres(dynamic genreRaw) {
+    final genres = <String>[];
+    if (genreRaw is List) {
+      for (final g in genreRaw) {
+        if (g is String && g.trim().isNotEmpty) {
+          genres.add(g.trim());
+        }
+      }
+    } else if (genreRaw is String && genreRaw.trim().isNotEmpty) {
+      for (final part in genreRaw.split(',')) {
+        final trimmed = part.trim();
+        if (trimmed.isNotEmpty) genres.add(trimmed);
+      }
+    }
+    return genres;
+  }
+
+  static double? _parseRating(dynamic ratingRaw) {
+    if (ratingRaw is num) {
+      final value = double.parse(ratingRaw.toStringAsFixed(1));
+      return value > 0 ? value : null;
+    }
+    if (ratingRaw is String) {
+      final value = double.tryParse(ratingRaw.trim());
+      return value != null && value > 0 ? value : null;
+    }
+    return null;
+  }
+
+  static String? _extractImageField(dynamic value) {
+    if (value is Map) return _normalizeImageUrl(_str(_asMap(value)['url']));
+    return _normalizeImageUrl(_str(value));
+  }
+
   /// Satu item judul dari JSON pencarian/detail/browse.
-  Title? _subjectToTitle(Map<String, dynamic> s) {
+  Title? _subjectToTitle(
+    Map<String, dynamic> s, {
+    String? fallbackBackdrop,
+  }) {
     final id = _str(s['subjectId'] ?? s['id']);
     if (id == null || id.isEmpty) return null;
     final title = _str(s['title'] ?? s['name']) ?? 'Unknown';
@@ -552,20 +597,28 @@ class MovieBoxClient {
     final year = yearRaw == null
         ? null
         : int.tryParse(extractYear(yearRaw));
-    String? poster;
-    final cover = s['cover'];
-    if (cover is Map) {
-      poster = _str(cover['url']);
-    }
-    poster ??=
-        _str(s['coverUrl'] ?? s['poster'] ?? s['pic']);
+    final poster = _extractImageField(s['cover']) ??
+        _normalizeImageUrl(
+          _str(s['coverUrl'] ?? s['poster'] ?? s['pic']),
+        );
+    final backdrop = _extractImageField(s['stills']) ??
+        _extractImageField(s['horizontalCover']) ??
+        _extractImageField(s['banner']) ??
+        _normalizeImageUrl(_str(s['backdropUrl'] ?? s['backdrop'])) ??
+        _normalizeImageUrl(fallbackBackdrop);
+    final rating = _parseRating(s['imdbRatingValue'] ?? s['rating']);
+    final genres = _parseGenres(s['genre'] ?? s['genres']);
     return Title(
       provider: 'moviebox',
       subjectId: id,
       mediaType: _mediaType(s['subjectType'] ?? s['stype']),
       title: title,
       releaseYear: year,
+      overview: _str(s['description'] ?? s['intro']),
       posterUrl: poster,
+      backdropUrl: backdrop,
+      imdbRating: rating,
+      genres: genres,
       seasonCount: _int(s['season']),
     );
   }
@@ -640,15 +693,21 @@ class MovieBoxClient {
     for (final groupRaw in groups) {
       if (groupRaw is! Map) continue;
       final group = _asMap(groupRaw);
-      final groupSubjects = <dynamic>[];
+      final groupEntries = <(Map<String, dynamic>, String?)>[];
       final banner = group['banner'];
       if (banner is Map) {
         final banners = _asMap(banner)['banners'];
         if (banners is List) {
           for (final b in banners) {
             if (b is Map) {
-              final subject = _asMap(b)['subject'];
-              if (subject != null) groupSubjects.add(subject);
+              final bMap = _asMap(b);
+              final subject = bMap['subject'];
+              if (subject is Map) {
+                final bannerImage =
+                    _extractImageField(bMap['image']) ??
+                    _normalizeImageUrl(_str(bMap['url']));
+                groupEntries.add((_asMap(subject), bannerImage));
+              }
             }
           }
         }
@@ -659,17 +718,27 @@ class MovieBoxClient {
         if (customItems is List) {
           for (final c in customItems) {
             if (c is Map) {
-              final subject = _asMap(c)['subject'];
-              if (subject != null) groupSubjects.add(subject);
+              final cMap = _asMap(c);
+              final subject = cMap['subject'];
+              if (subject is Map) {
+                final bannerImage = _extractImageField(cMap['image']);
+                groupEntries.add((_asMap(subject), bannerImage));
+              }
             }
           }
         }
       }
       final subjects = group['subjects'];
-      if (subjects is List) groupSubjects.addAll(subjects);
-      for (final subjectRaw in groupSubjects) {
-        if (subjectRaw is! Map) continue;
-        final title = _subjectToTitle(_asMap(subjectRaw));
+      if (subjects is List) {
+        for (final s in subjects) {
+          if (s is Map) groupEntries.add((_asMap(s), null));
+        }
+      }
+      for (final entry in groupEntries) {
+        final title = _subjectToTitle(
+          entry.$1,
+          fallbackBackdrop: entry.$2,
+        );
         if (title != null && seen.add(title.subjectId)) {
           items.add(title);
         }
@@ -721,17 +790,15 @@ class MovieBoxClient {
     final year = yearRaw == null
         ? null
         : int.tryParse(extractYear(yearRaw));
-    final ratingRaw = subject['imdbRatingValue'] ?? subject['rating'];
-    double? rating;
-    if (ratingRaw is num) {
-      rating = double.parse(ratingRaw.toStringAsFixed(1));
-    } else if (ratingRaw is String) {
-      rating = double.tryParse(ratingRaw);
-    }
-    String? poster;
-    final cover = subject['cover'];
-    if (cover is Map) poster = _str(_asMap(cover)['url']);
-    poster ??= _str(subject['coverUrl']);
+    final rating = _parseRating(subject['imdbRatingValue'] ?? subject['rating']);
+    final poster = _extractImageField(subject['cover']) ??
+        _normalizeImageUrl(_str(subject['coverUrl'] ?? subject['poster']));
+    final backdrop = _extractImageField(subject['stills']) ??
+        _extractImageField(subject['horizontalCover']) ??
+        _normalizeImageUrl(
+          _str(subject['backdropUrl'] ?? subject['backdrop']),
+        ) ??
+        poster;
     int? durationSeconds;
     final durationRaw = subject['duration'];
     if (durationRaw is num && durationRaw > 0) {
@@ -745,13 +812,7 @@ class MovieBoxClient {
         if (minutes != null) durationSeconds = minutes * 60;
       }
     }
-    final genres = <String>[];
-    final genreRaw = subject['genre'] ?? subject['genres'];
-    if (genreRaw is List) {
-      for (final g in genreRaw) {
-        if (g is String && g.isNotEmpty) genres.add(g);
-      }
-    }
+    final genres = _parseGenres(subject['genre'] ?? subject['genres']);
 
     final seasons = _parseSeasons(subject['seasons']);
 
@@ -791,6 +852,7 @@ class MovieBoxClient {
         overview:
             _str(subject['description'] ?? subject['intro']),
         posterUrl: poster,
+        backdropUrl: backdrop,
         imdbRating: rating,
         durationSeconds: durationSeconds,
         genres: genres,

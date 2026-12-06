@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart';
@@ -7,6 +8,7 @@ import 'app_shell.dart';
 import 'data/fake_catalog_service.dart';
 import 'design/pilem_theme.dart';
 import 'services/real_catalog_service.dart';
+import 'utils/platform_info.dart';
 
 /// Entry point Pilem (Windows saja).
 ///
@@ -18,18 +20,34 @@ Future<void> main() async {
   // Pemutar internal (media_kit / libmpv).
   MediaKit.ensureInitialized();
 
-  // Jendela desktop: judul "Pilem", ukuran awal 1280x800, min 1024x640.
-  await windowManager.ensureInitialized();
-  const windowOptions = WindowOptions(
-    size: Size(1280, 800),
-    minimumSize: Size(1024, 640),
-    center: true,
-    title: 'Pilem',
-  );
-  await windowManager.waitUntilReadyToShow(windowOptions, () async {
-    await windowManager.show();
-    await windowManager.focus();
-  });
+  if (isDesktopPlatform) {
+    // Jendela desktop: judul "Pilem", ukuran awal 1280x800, min 1024x640,
+    // tanpa title bar bawaan OS (kontrol jendela menyatu dengan top header).
+    await windowManager.ensureInitialized();
+    const windowOptions = WindowOptions(
+      size: Size(1280, 800),
+      minimumSize: Size(1024, 640),
+      center: true,
+      title: 'Pilem',
+      backgroundColor: PilemColors.bg,
+      titleBarStyle: TitleBarStyle.hidden,
+      windowButtonVisibility: false,
+    );
+    await windowManager.waitUntilReadyToShow(windowOptions, () async {
+      await windowManager.show();
+      await windowManager.focus();
+    });
+  } else if (isMobilePlatform) {
+    await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    SystemChrome.setSystemUIOverlayStyle(
+      const SystemUiOverlayStyle(
+        statusBarColor: Colors.transparent,
+        statusBarIconBrightness: Brightness.light,
+        systemNavigationBarColor: Color(0xFF0E1412),
+        systemNavigationBarIconBrightness: Brightness.light,
+      ),
+    );
+  }
 
   runApp(
     ProviderScope(

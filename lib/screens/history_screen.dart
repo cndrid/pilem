@@ -6,6 +6,7 @@ import '../data/app_database.dart' show WatchHistoryEntry;
 import '../data/repositories.dart';
 import '../design/pilem_theme.dart';
 import '../models/catalog.dart';
+import '../widgets/poster_card.dart';
 
 /// Layar Riwayat (S06, alur F12/F13, PRD §5.5).
 ///
@@ -83,111 +84,117 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: PilemColors.bg,
-      body: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Text(
-              'Riwayat',
-              style: TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.w600,
-                color: PilemColors.text,
-              ),
-            ),
-            const SizedBox(height: 4),
-            const Text(
-              'Judul yang pernah ditonton, terakhir ditonton dulu.',
-              style: TextStyle(fontSize: 14, color: PilemColors.textMuted),
-            ),
-            const SizedBox(height: 16),
-            TextField(
-              controller: _filterController,
-              onChanged: (value) {
-                _filter = value.trim();
-                _reload();
-              },
-              textInputAction: TextInputAction.search,
-              style: const TextStyle(color: PilemColors.text),
-              decoration: InputDecoration(
-                hintText: 'Filter riwayat…',
-                prefixIcon: const Icon(
-                  Icons.search,
-                  color: PilemColors.textMuted,
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: pilemMaxContentWidth),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 24, 16, 24),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text(
+                  'Riwayat',
+                  style: TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w700,
+                    color: PilemColors.text,
+                  ),
                 ),
-                suffixIcon: _filter.isEmpty
-                    ? null
-                    : IconButton(
-                        tooltip: 'Bersihkan filter',
-                        onPressed: () {
-                          _filterController.clear();
-                          _filter = '';
-                          _reload();
+                const SizedBox(height: 4),
+                const Text(
+                  'Judul yang pernah ditonton, terakhir ditonton dulu.',
+                  style: TextStyle(fontSize: 14, color: PilemColors.textMuted),
+                ),
+                const SizedBox(height: 16),
+                TextField(
+                  controller: _filterController,
+                  onChanged: (value) {
+                    _filter = value.trim();
+                    _reload();
+                  },
+                  textInputAction: TextInputAction.search,
+                  style: const TextStyle(color: PilemColors.text),
+                  decoration: InputDecoration(
+                    hintText: 'Filter riwayat…',
+                    prefixIcon: const Icon(
+                      Icons.search,
+                      color: PilemColors.textMuted,
+                    ),
+                    suffixIcon: _filter.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: 'Bersihkan filter',
+                            onPressed: () {
+                              _filterController.clear();
+                              _filter = '';
+                              _reload();
+                            },
+                            icon: const Icon(
+                              Icons.close,
+                              color: PilemColors.textMuted,
+                            ),
+                          ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Expanded(
+                  child: FutureBuilder<List<WatchHistoryEntry>>(
+                    future: _future,
+                    builder: (context, snapshot) {
+                      if (snapshot.connectionState == ConnectionState.waiting) {
+                        return const Center(child: CircularProgressIndicator());
+                      }
+                      if (snapshot.hasError) {
+                        return _ErrorState(
+                          message: 'Riwayat tidak bisa dimuat.',
+                          onRetry: _reload,
+                        );
+                      }
+                      final items =
+                          snapshot.data ?? const <WatchHistoryEntry>[];
+                      if (items.isEmpty) {
+                        if (_filter.isNotEmpty) {
+                          return _EmptyState(
+                            icon: Icons.search_off_outlined,
+                            title: 'Tidak ada riwayat yang cocok',
+                            message:
+                                'Coba kata kunci lain atau bersihkan filter.',
+                            actionLabel: 'Bersihkan Filter',
+                            onAction: () {
+                              _filterController.clear();
+                              _filter = '';
+                              _reload();
+                            },
+                          );
+                        }
+                        return _EmptyState(
+                          icon: Icons.history_outlined,
+                          title: 'Belum ada riwayat tontonan',
+                          message: 'Judul yang kamu tonton akan muncul di sini.',
+                          actionLabel: widget.onBrowse == null
+                              ? null
+                              : 'Cari Judul',
+                          onAction: widget.onBrowse,
+                        );
+                      }
+                      return ListView.separated(
+                        itemCount: items.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 8),
+                        itemBuilder: (context, index) {
+                          final entry = items[index];
+                          return _HistoryRow(
+                            entry: entry,
+                            onResume: () => _resume(entry),
+                            onDelete: () => _deleteEntry(entry),
+                          );
                         },
-                        icon: const Icon(
-                          Icons.close,
-                          color: PilemColors.textMuted,
-                        ),
-                      ),
-              ),
-            ),
-            const SizedBox(height: 16),
-            Expanded(
-              child: FutureBuilder<List<WatchHistoryEntry>>(
-                future: _future,
-                builder: (context, snapshot) {
-                  if (snapshot.connectionState == ConnectionState.waiting) {
-                    return const Center(child: CircularProgressIndicator());
-                  }
-                  if (snapshot.hasError) {
-                    return _ErrorState(
-                      message: 'Riwayat tidak bisa dimuat.',
-                      onRetry: _reload,
-                    );
-                  }
-                  final items = snapshot.data ?? const <WatchHistoryEntry>[];
-                  if (items.isEmpty) {
-                    if (_filter.isNotEmpty) {
-                      return _EmptyState(
-                        icon: Icons.search_off_outlined,
-                        title: 'Tidak ada riwayat yang cocok',
-                        message:
-                            'Coba kata kunci lain atau bersihkan filter.',
-                        actionLabel: 'Bersihkan Filter',
-                        onAction: () {
-                          _filterController.clear();
-                          _filter = '';
-                          _reload();
-                        },
-                      );
-                    }
-                    return _EmptyState(
-                      icon: Icons.history_outlined,
-                      title: 'Belum ada riwayat tontonan',
-                      message: 'Judul yang kamu tonton akan muncul di sini.',
-                      actionLabel: widget.onBrowse == null
-                          ? null
-                          : 'Cari Judul',
-                      onAction: widget.onBrowse,
-                    );
-                  }
-                  return ListView.separated(
-                    itemCount: items.length,
-                    separatorBuilder: (_, _) => const SizedBox(height: 8),
-                    itemBuilder: (context, index) {
-                      final entry = items[index];
-                      return _HistoryRow(
-                        entry: entry,
-                        onResume: () => _resume(entry),
-                        onDelete: () => _deleteEntry(entry),
                       );
                     },
-                  );
-                },
-              ),
+                  ),
+                ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );
@@ -220,7 +227,19 @@ class _HistoryRow extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _PosterPlaceholder(mediaType: mediaType),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(PilemColors.radiusSm),
+            child: SizedBox(
+              width: 48,
+              height: 72,
+              child: PilemNetworkImage(
+                url: entry.coverUrl,
+                title: entry.title,
+                provider: entry.provider,
+                showInitialsFallback: false,
+              ),
+            ),
+          ),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
@@ -344,32 +363,6 @@ int? _progressPercent(WatchHistoryEntry entry) {
   if (duration == null || duration <= 0) return null;
   if (entry.completed) return 100;
   return ((entry.progressSeconds / duration) * 100).clamp(0, 100).round();
-}
-
-/// Placeholder poster kecil (2:3) untuk baris riwayat.
-class _PosterPlaceholder extends StatelessWidget {
-  const _PosterPlaceholder({required this.mediaType});
-
-  final MediaType mediaType;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: 40,
-      height: 60,
-      decoration: BoxDecoration(
-        color: PilemColors.surfaceRaised,
-        border: Border.all(color: PilemColors.border),
-        borderRadius: BorderRadius.circular(PilemColors.radiusSm),
-      ),
-      child: Icon(
-        mediaType == MediaType.series
-            ? Icons.tv_outlined
-            : Icons.movie_outlined,
-        color: PilemColors.textMuted,
-      ),
-    );
-  }
 }
 
 /// Lencana kecil (pill) — mis. "Selesai".

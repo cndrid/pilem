@@ -109,13 +109,20 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Jelajah'), findsOneWidget);
-      // "Sedang Tren": label hero + kartu Discover.
-      expect(find.text('Sedang Tren'), findsWidgets);
+      expect(find.text('Jelajahi'), findsOneWidget);
+      expect(find.text('Trending Sekarang'), findsOneWidget);
       expect(find.text('Lanjutkan Menonton'), findsOneWidget);
       expect(find.text('Favorit'), findsOneWidget);
       expect(find.text('Dune: Part Two'), findsWidgets);
       expect(find.text('MovieBox'), findsWidgets);
+      // Tombol filter Semua/Film/Serial di baris Beranda sudah dihapus.
+      expect(
+        find.byWidgetPredicate(
+          (w) => w.runtimeType.toString().startsWith('PilemFilterChips'),
+        ),
+        findsNothing,
+      );
+      expect(find.text('Semua'), findsNothing);
     });
 
     testWidgets('deck kosong: hanya Discover + teks ajakan', (tester) async {
@@ -133,7 +140,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Jelajah'), findsOneWidget);
+      expect(find.text('Jelajahi'), findsOneWidget);
       expect(find.text('Lanjutkan Menonton'), findsNothing);
       expect(find.text('Belum ada yang ditonton'), findsOneWidget);
     });
@@ -154,8 +161,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Kartu Discover "Sedang Tren" = kemunculan kedua (pertama: label hero).
-      await tester.tap(find.text('Sedang Tren').last);
+      final target = find.text('Sedang Tren').last;
+      await tester.ensureVisible(target);
+      await tester.tap(target);
       await tester.pump();
       expect(opened, BrowsePreset.trending);
     });

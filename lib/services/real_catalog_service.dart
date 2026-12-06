@@ -456,7 +456,7 @@ class RealCatalogService implements CatalogService {
 
   @override
   Future<List<Title>> browse(BrowsePreset preset) async {
-    final cacheKey = preset.name;
+    final cacheKey = 'v2_${preset.name}';
     final cachedRaw = await _readCache('homepage', cacheKey);
     if (cachedRaw != null) {
       final cached = _decodeList(cachedRaw, titleFromJson);
@@ -1047,8 +1047,13 @@ class RealCatalogService implements CatalogService {
 /// `MOVIEBOX_HMAC_KEY_HEX` (hex). Kosong bila tidak diatur — tanda tangan
 /// tetap terformat tapi server akan menolaknya (lihat moviebox_signing).
 List<int> _hmacKeyFromEnvironment() {
-  final hex = Platform.environment['MOVIEBOX_HMAC_KEY_HEX'];
-  if (hex == null || hex.isEmpty) return const [];
+  // Urutan: env runtime dulu; kalau kosong, pakai nilai build-time
+  // (--dart-define) yang tertanam di exe.
+  final envHex = Platform.environment['MOVIEBOX_HMAC_KEY_HEX'];
+  final hex = (envHex == null || envHex.isEmpty)
+      ? const String.fromEnvironment('MOVIEBOX_HMAC_KEY_HEX')
+      : envHex;
+  if (hex.isEmpty) return const [];
   try {
     final cleaned = hex.replaceAll(RegExp(r'\s+'), '');
     if (cleaned.length.isOdd) return const [];

@@ -284,9 +284,9 @@ String _randomUuid(Random rng) {
   const versionCodes = [50020117, 50020118, 50020119, 50020120, 50020121];
   const networks = ['NETWORK_WIFI', 'NETWORK_MOBILE'];
   const timezones = [
-    'Asia/Kolkata',
-    'Asia/Shanghai',
-    'Asia/Tokyo',
+    'Asia/Jakarta',
+    'Asia/Singapore',
+    'Asia/Makassar',
     'America/New_York',
     'Europe/London',
   ];
@@ -307,17 +307,17 @@ String _randomUuid(Random rng) {
       '"version_code":$versionCode,"os":"android","os_version":"${android.$1}",'
       '"install_ch":"ps","device_id":"$deviceId","install_store":"ps",'
       '"gaid":"$gaid","brand":"${device.$2}","model":"${device.$1}",'
-      '"system_language":"en","net":"$network","region":"US",'
-      '"timezone":"$timezone","sp_code":"40401","X-Play-Mode":"2"}';
+      '"system_language":"en","net":"$network","region":"ID",'
+      '"timezone":"$timezone","sp_code":"51010","X-Play-Mode":"2"}';
   return (userAgent: userAgent, clientInfo: clientInfo);
 }
 
-/// Alamat IP acak dari prefix yang tampak seperti IP operator Asia.
+/// Alamat IP acak dari prefix operator Indonesia / Asia Tenggara.
 String randomSpoofedIp({Random? random}) {
   final rng = random ?? Random();
   const prefixes = [
-    '103.241', '49.36', '117.195', '106.198', '122.162', '157.32',
-    '182.70', '103.58', '27.60', '59.90',
+    '36.72', '114.122', '180.244', '114.5', '112.215', '103.28',
+    '118.200', '175.156', '202.67', '125.160',
   ];
   final prefix = prefixes[rng.nextInt(prefixes.length)];
   final c = 1 + rng.nextInt(253);

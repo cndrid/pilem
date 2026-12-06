@@ -6,6 +6,8 @@ import '../data/app_database.dart' show Favorite;
 import '../data/repositories.dart';
 import '../design/pilem_theme.dart';
 import '../models/catalog.dart';
+import '../utils/platform_info.dart';
+import '../widgets/poster_card.dart';
 
 /// Layar Favorit (S07, alur F07/F13, PRD §5.5).
 ///
@@ -34,6 +36,7 @@ class FavoritesScreen extends ConsumerStatefulWidget {
     this.onOpenFavorite,
     this.checkAvailable,
     this.onBrowse,
+    this.onOpenHistory,
   });
 
   /// Dipanggil saat pengguna membuka satu favorit yang tersedia.
@@ -44,6 +47,9 @@ class FavoritesScreen extends ConsumerStatefulWidget {
 
   /// Dipanggil dari state kosong ("Jelajahi Katalog").
   final VoidCallback? onBrowse;
+
+  /// Dipanggil pada mode mobile untuk berpindah ke layar Riwayat.
+  final VoidCallback? onOpenHistory;
 
   @override
   ConsumerState<FavoritesScreen> createState() => _FavoritesScreenState();
@@ -127,68 +133,124 @@ class _FavoritesScreenState extends ConsumerState<FavoritesScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: PilemColors.bg,
-      body: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Text(
-              'Favorit',
-              style: TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.w600,
-                color: PilemColors.text,
-              ),
-            ),
-            const SizedBox(height: 4),
-            const Text(
-              'Judul favoritmu, terbaru dulu.',
-              style: TextStyle(fontSize: 14, color: PilemColors.textMuted),
-            ),
-            const SizedBox(height: 16),
-            Expanded(
-              child: FutureBuilder<List<Favorite>>(
-                future: _future,
-                builder: (context, snapshot) {
-                  if (snapshot.connectionState == ConnectionState.waiting) {
-                    return const Center(child: CircularProgressIndicator());
-                  }
-                  if (snapshot.hasError) {
-                    return _ErrorState(
-                      message: 'Favorit tidak bisa dimuat.',
-                      onRetry: _reload,
-                    );
-                  }
-                  final items = snapshot.data ?? const <Favorite>[];
-                  if (items.isEmpty) {
-                    return _EmptyState(
-                      icon: Icons.favorite_outline,
-                      title: 'Belum ada favorit',
-                      message:
-                          'Tandai judul dengan ikon hati supaya cepat '
-                          'ditemukan lagi.',
-                      actionLabel: widget.onBrowse == null
-                          ? null
-                          : 'Jelajahi Katalog',
-                      onAction: widget.onBrowse,
-                    );
-                  }
-                  return ListView.separated(
-                    itemCount: items.length,
-                    separatorBuilder: (_, _) => const SizedBox(height: 8),
-                    itemBuilder: (context, index) {
-                      final favorite = items[index];
-                      return _FavoriteRow(
-                        favorite: favorite,
-                        onOpen: () => _openFavorite(favorite),
-                        onRemove: () => _removeFavorite(favorite),
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: pilemMaxContentWidth),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 24, 16, 24),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (isCompactLayout(context) && widget.onOpenHistory != null) ...[
+                  Container(
+                    padding: const EdgeInsets.all(4),
+                    decoration: BoxDecoration(
+                      color: PilemColors.surface,
+                      borderRadius: BorderRadius.circular(PilemColors.radiusMd),
+                      border: Border.all(color: PilemColors.border),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Container(
+                            height: 34,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: PilemColors.accent,
+                              borderRadius: BorderRadius.circular(7),
+                            ),
+                            child: const Text(
+                              'Favorit',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: PilemColors.onAccent,
+                              ),
+                            ),
+                          ),
+                        ),
+                        Expanded(
+                          child: InkWell(
+                            onTap: widget.onOpenHistory,
+                            borderRadius: BorderRadius.circular(7),
+                            child: Container(
+                              height: 34,
+                              alignment: Alignment.center,
+                              child: const Text(
+                                'Riwayat',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: PilemColors.textMuted2,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                ],
+                const Text(
+                  'Favorit',
+                  style: TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w700,
+                    color: PilemColors.text,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                const Text(
+                  'Judul favoritmu, terbaru dulu.',
+                  style: TextStyle(fontSize: 14, color: PilemColors.textMuted),
+                ),
+                const SizedBox(height: 16),
+                Expanded(
+                  child: FutureBuilder<List<Favorite>>(
+                    future: _future,
+                    builder: (context, snapshot) {
+                      if (snapshot.connectionState == ConnectionState.waiting) {
+                        return const Center(child: CircularProgressIndicator());
+                      }
+                      if (snapshot.hasError) {
+                        return _ErrorState(
+                          message: 'Favorit tidak bisa dimuat.',
+                          onRetry: _reload,
+                        );
+                      }
+                      final items = snapshot.data ?? const <Favorite>[];
+                      if (items.isEmpty) {
+                        return _EmptyState(
+                          icon: Icons.favorite_outline,
+                          title: 'Belum ada favorit',
+                          message:
+                              'Tandai judul dengan ikon hati supaya cepat '
+                              'ditemukan lagi.',
+                          actionLabel: widget.onBrowse == null
+                              ? null
+                              : 'Jelajahi Katalog',
+                          onAction: widget.onBrowse,
+                        );
+                      }
+                      return ListView.separated(
+                        itemCount: items.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 8),
+                        itemBuilder: (context, index) {
+                          final favorite = items[index];
+                          return _FavoriteRow(
+                            favorite: favorite,
+                            onOpen: () => _openFavorite(favorite),
+                            onRemove: () => _removeFavorite(favorite),
+                          );
+                        },
                       );
                     },
-                  );
-                },
-              ),
+                  ),
+                ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );
@@ -220,19 +282,17 @@ class _FavoriteRow extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Container(
-            width: 40,
-            height: 60,
-            decoration: BoxDecoration(
-              color: PilemColors.surfaceRaised,
-              border: Border.all(color: PilemColors.border),
-              borderRadius: BorderRadius.circular(PilemColors.radiusSm),
-            ),
-            child: Icon(
-              mediaType == MediaType.series
-                  ? Icons.tv_outlined
-                  : Icons.movie_outlined,
-              color: PilemColors.textMuted,
+          ClipRRect(
+            borderRadius: BorderRadius.circular(PilemColors.radiusSm),
+            child: SizedBox(
+              width: 48,
+              height: 72,
+              child: PilemNetworkImage(
+                url: favorite.coverUrl,
+                title: favorite.title,
+                provider: favorite.provider,
+                showInitialsFallback: false,
+              ),
             ),
           ),
           const SizedBox(width: 12),

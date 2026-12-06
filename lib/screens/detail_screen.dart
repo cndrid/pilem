@@ -6,6 +6,7 @@ import '../data/fake_catalog_service.dart';
 import '../data/repositories.dart';
 import '../design/pilem_theme.dart';
 import '../models/catalog.dart';
+import '../widgets/pilem_motion.dart';
 import '../widgets/poster_card.dart';
 
 /// Detail Judul (S04/S05/S13/S14/S15, recon + PRD §5.2).
@@ -487,10 +488,12 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
           selectedSubtitle: resolved.selectedSubtitle,
           maxHeight: resolved.maxHeight,
           isDash: resolved.isDash,
-          title: resolved.title,
+          title: resolved.title.subjectId.isNotEmpty ? resolved.title : _title,
           seasonNumber: resolved.seasonNumber,
           episodeNumber: resolved.episodeNumber,
           resumePosition: widget.resumePosition,
+          availableReleases: _releases,
+          activeRelease: picked,
         ),
       );
     } on ProviderException catch (e) {
@@ -543,92 +546,132 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
     }
     final title = _title;
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (widget.onBack != null)
-            TextButton.icon(
-              onPressed: widget.onBack,
-              icon: const Icon(Icons.arrow_back, size: 18),
-              label: const Text('Kembali'),
-            ),
-          _DetailHeader(
-            title: title,
-            onShowSynopsis: () => _showSynopsis(),
-          ),
-          const SizedBox(height: 24),
-          Wrap(
-            spacing: 12,
-            runSpacing: 12,
+      padding: const EdgeInsets.fromLTRB(16, 24, 16, 48),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: pilemMaxContentWidth),
+          child: SizedBox(
+            width: double.infinity,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              ElevatedButton.icon(
-                onPressed: _busy || _selectedRelease == null
-                    ? null
-                    : () => _play(),
-                icon: const Icon(Icons.play_arrow),
-                label: Text(
-                  widget.resumePosition > Duration.zero
-                      ? 'Lanjutkan'
-                      : 'Putar',
+              if (widget.onBack != null) ...[
+                TextButton.icon(
+                  onPressed: widget.onBack,
+                  style: TextButton.styleFrom(
+                    foregroundColor: PilemColors.textMuted2,
+                    minimumSize: const Size(0, 36),
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                  ),
+                  icon: const Icon(Icons.chevron_left, size: 18),
+                  label: const Text('Kembali ke Beranda'),
                 ),
+                const SizedBox(height: 16),
+              ],
+              _DetailHeader(
+                title: title,
+                onShowSynopsis: () => _showSynopsis(),
               ),
-              OutlinedButton.icon(
-                onPressed: _busy || _selectedRelease == null
-                    ? null
-                    : () => _download(),
-                icon: const Icon(Icons.download_outlined),
-                label: const Text('Unduh'),
+              const SizedBox(height: 24),
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: [
+                  ElevatedButton.icon(
+                    onPressed: _busy || _selectedRelease == null
+                        ? null
+                        : () => _play(),
+                    style: ElevatedButton.styleFrom(
+                      minimumSize: const Size(0, 48),
+                      padding: const EdgeInsets.symmetric(horizontal: 20),
+                    ),
+                    icon: const Icon(Icons.play_arrow, size: 20),
+                    label: Text(
+                      widget.resumePosition > Duration.zero
+                          ? 'Lanjutkan'
+                          : 'Putar',
+                    ),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: _busy || _selectedRelease == null
+                        ? null
+                        : () => _download(),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(0, 48),
+                      padding: const EdgeInsets.symmetric(horizontal: 20),
+                    ),
+                    icon: const Icon(Icons.download_outlined, size: 18),
+                    label: const Text('Unduh'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: _toggleFavorite,
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(0, 48),
+                      padding: const EdgeInsets.symmetric(horizontal: 20),
+                      foregroundColor: _isFavorite
+                          ? PilemColors.accent
+                          : PilemColors.text,
+                      side: BorderSide(
+                        color: _isFavorite
+                            ? PilemColors.accent
+                            : PilemColors.border,
+                      ),
+                    ),
+                    icon: Icon(
+                      _isFavorite ? Icons.favorite : Icons.favorite_outline,
+                      size: 18,
+                      color: _isFavorite
+                          ? PilemColors.accent
+                          : PilemColors.text,
+                    ),
+                    label: Text(_isFavorite ? 'Favorit' : 'Tambah Favorit'),
+                  ),
+                  TextButton.icon(
+                    onPressed: _refreshStreams,
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(0, 48),
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                    ),
+                    icon: const Icon(Icons.refresh, size: 18),
+                    label: const Text('Muat Ulang Stream'),
+                  ),
+                ],
               ),
-              OutlinedButton.icon(
-                onPressed: _toggleFavorite,
-                icon: Icon(
-                  _isFavorite ? Icons.favorite : Icons.favorite_outline,
-                  color: _isFavorite
-                      ? PilemColors.danger
-                      : PilemColors.text,
+              if (_isSeries) ...[
+                const SizedBox(height: 28),
+                _SeriesPickers(
+                  details: _details!,
+                  selectedAudioId: _selectedAudioId,
+                  selectedSeason: _selectedSeason,
+                  selectedEpisode: _selectedEpisode,
+                  episodeProgress: _episodeProgress,
+                  onSelectAudio: _selectAudio,
+                  onSelectSeason: _selectSeason,
+                  onSelectEpisode: _selectEpisode,
+                  onShowEpisodeSynopsis: _showSynopsis,
                 ),
-                label: Text(_isFavorite ? 'Favorit' : 'Tambah Favorit'),
-              ),
-              OutlinedButton.icon(
-                onPressed: _refreshStreams,
-                icon: const Icon(Icons.refresh),
-                label: const Text('Segarkan'),
+              ],
+              const SizedBox(height: 28),
+              _StreamsSection(
+                releases: _releases,
+                loading: _streamsLoading,
+                error: _streamsError,
+                selectedRelease: _selectedRelease,
+                busy: _busy,
+                onSelect: (release) =>
+                    setState(() => _selectedRelease = release),
+                onPlay: _play,
+                onDownload: _download,
+                onRefresh: _refreshStreams,
+                onSwitchProvider: _switchProvider,
+                episodeLabel: _isSeries && _selectedEpisode != null
+                    ? 'Season ${_selectedSeason ?? 1} Episode ${_selectedEpisode!.number}'
+                    : null,
               ),
             ],
-          ),
-          if (_isSeries) ...[
-            const SizedBox(height: 24),
-            _SeriesPickers(
-              details: _details!,
-              selectedAudioId: _selectedAudioId,
-              selectedSeason: _selectedSeason,
-              selectedEpisode: _selectedEpisode,
-              episodeProgress: _episodeProgress,
-              onSelectAudio: _selectAudio,
-              onSelectSeason: _selectSeason,
-              onSelectEpisode: _selectEpisode,
-              onShowEpisodeSynopsis: _showSynopsis,
             ),
-          ],
-          const SizedBox(height: 24),
-          _StreamsSection(
-            releases: _releases,
-            loading: _streamsLoading,
-            error: _streamsError,
-            selectedRelease: _selectedRelease,
-            busy: _busy,
-            onSelect: (release) =>
-                setState(() => _selectedRelease = release),
-            onPlay: _play,
-            onDownload: _download,
-            onRefresh: _refreshStreams,
-            onSwitchProvider: _switchProvider,
-            episodeLabel: _isSeries && _selectedEpisode != null
-                ? 'Season ${_selectedSeason ?? 1} Episode ${_selectedEpisode!.number}'
-                : null,
           ),
-        ],
+        ),
       ),
     );
   }
@@ -644,129 +687,184 @@ class _DetailHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final compact = MediaQuery.sizeOf(context).width < 640;
+    final poster = Container(
+      width: compact ? 116 : 240,
+      height: compact ? 174 : 360,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(PilemColors.radiusMd),
+        border: Border.all(color: PilemColors.border),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: PilemNetworkImage(
+        url: title.posterUrl,
+        title: title.title,
+        provider: title.provider,
+      ),
+    );
+    final infoColumn = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          title.title,
+          style: TextStyle(
+            fontSize: compact ? 20 : 28,
+            fontWeight: FontWeight.w700,
+            height: 1.2,
+            color: PilemColors.text,
+          ),
+        ),
+        const SizedBox(height: 10),
+        Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 12,
+          runSpacing: 6,
+          children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(
+                  Icons.star,
+                  size: 16,
+                  color: PilemColors.warning,
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  '${formatRating(title.imdbRating)} / 10',
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    color: PilemColors.warning,
+                  ),
+                ),
+              ],
+            ),
+            if (title.releaseYear != null)
+              Text(
+                '${title.releaseYear}',
+                style: const TextStyle(
+                  fontSize: 15,
+                  color: PilemColors.textMuted2,
+                ),
+              ),
+            if (title.durationSeconds != null)
+              Text(
+                formatDuration(title.durationSeconds),
+                style: const TextStyle(
+                  fontSize: 15,
+                  color: PilemColors.textMuted2,
+                ),
+              ),
+            Text(
+              title.mediaType.label,
+              style: const TextStyle(
+                fontSize: 15,
+                color: PilemColors.textMuted2,
+              ),
+            ),
+            if (title.seasonCount != null)
+              Text(
+                '${title.seasonCount} Season',
+                style: const TextStyle(
+                  fontSize: 15,
+                  color: PilemColors.textMuted2,
+                ),
+              ),
+            QualityBadge(
+              label: providerDisplayName(title.provider),
+              accent: true,
+            ),
+          ],
+        ),
+        if (title.genres.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Text(
+            title.genres.join(' · '),
+            style: const TextStyle(
+              fontSize: 14,
+              color: PilemColors.textMuted,
+            ),
+          ),
+        ],
+        if (title.qualityBadges.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: title.qualityBadges
+                .map((badge) => QualityBadge(label: badge))
+                .toList(),
+          ),
+        ],
+        if (!compact) ...[
+          const SizedBox(height: 16),
+          Text(
+            title.overview ?? 'Sinopsis belum tersedia untuk judul ini.',
+            style: const TextStyle(
+              fontSize: 15,
+              height: 1.5,
+              color: PilemColors.textMuted2,
+            ),
+            maxLines: 3,
+            overflow: TextOverflow.ellipsis,
+          ),
+          const SizedBox(height: 6),
+          TextButton(
+            onPressed: onShowSynopsis,
+            style: TextButton.styleFrom(
+              foregroundColor: PilemColors.accent,
+              minimumSize: const Size(0, 32),
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+            ),
+            child: const Text('Selengkapnya'),
+          ),
+        ],
+      ],
+    );
+
+    if (compact) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              poster,
+              const SizedBox(width: 14),
+              Expanded(child: infoColumn),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Text(
+            title.overview ?? 'Sinopsis belum tersedia untuk judul ini.',
+            style: const TextStyle(
+              fontSize: 14,
+              height: 1.5,
+              color: PilemColors.textMuted2,
+            ),
+            maxLines: 3,
+            overflow: TextOverflow.ellipsis,
+          ),
+          const SizedBox(height: 4),
+          TextButton(
+            onPressed: onShowSynopsis,
+            style: TextButton.styleFrom(
+              foregroundColor: PilemColors.accent,
+              minimumSize: const Size(0, 32),
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+            ),
+            child: const Text('Selengkapnya'),
+          ),
+        ],
+      );
+    }
+
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        ClipRRect(
-          borderRadius: BorderRadius.circular(PilemColors.radiusMd),
-          child: Container(
-            width: 200,
-            height: 300,
-            color: PilemColors.surfaceRaised,
-            child: title.posterUrl == null
-                ? const Icon(
-                    Icons.image_not_supported_outlined,
-                    size: 48,
-                    color: PilemColors.textMuted,
-                  )
-                : Image.network(
-                    title.posterUrl!,
-                    fit: BoxFit.cover,
-                    errorBuilder: (context, error, stackTrace) {
-                      return const Icon(
-                        Icons.image_not_supported_outlined,
-                        size: 48,
-                        color: PilemColors.textMuted,
-                      );
-                    },
-                  ),
-          ),
-        ),
+        poster,
         const SizedBox(width: 24),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                title.title,
-                style: const TextStyle(
-                  fontSize: 28,
-                  fontWeight: FontWeight.w700,
-                  color: PilemColors.text,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                [
-                  if (title.releaseYear != null) '${title.releaseYear}',
-                  formatDuration(title.durationSeconds),
-                  title.mediaType.label,
-                  if (title.seasonCount != null)
-                    '${title.seasonCount} Season',
-                ].join(' • '),
-                style: const TextStyle(
-                  fontSize: 14,
-                  color: PilemColors.textMuted,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  const Icon(Icons.star, size: 18, color: PilemColors.warning),
-                  const SizedBox(width: 4),
-                  Text(
-                    '${formatRating(title.imdbRating)} / 10',
-                    style: const TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                      color: PilemColors.text,
-                    ),
-                  ),
-                  const SizedBox(width: 16),
-                  Container(
-                    height: 20,
-                    padding: const EdgeInsets.symmetric(horizontal: 6),
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: PilemColors.accent,
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Text(
-                      providerDisplayName(title.provider),
-                      style: const TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        color: PilemColors.onAccent,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              if (title.genres.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: title.genres
-                      .map((genre) => QualityBadge(label: genre))
-                      .toList(),
-                ),
-              ],
-              if (title.qualityBadges.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: title.qualityBadges
-                      .map((badge) => QualityBadge(label: badge))
-                      .toList(),
-                ),
-              ],
-              const SizedBox(height: 16),
-              Text(
-                title.overview ?? 'Sinopsis belum tersedia untuk judul ini.',
-                style: const TextStyle(fontSize: 14, color: PilemColors.text),
-                maxLines: 3,
-                overflow: TextOverflow.ellipsis,
-              ),
-              const SizedBox(height: 8),
-              TextButton(
-                onPressed: onShowSynopsis,
-                child: const Text('Selengkapnya'),
-              ),
-            ],
-          ),
-        ),
+        Expanded(child: infoColumn),
       ],
     );
   }
@@ -883,71 +981,72 @@ class _SeriesPickers extends StatelessWidget {
             style: TextStyle(fontSize: 14, color: PilemColors.textMuted),
           )
         else
-          ListView.separated(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            itemCount: currentSeason.episodes.length,
-            separatorBuilder: (_, _) => const Divider(height: 1),
-            itemBuilder: (context, index) {
-              final episode = currentSeason.episodes[index];
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: currentSeason.episodes.map((episode) {
               final selected = episode.number == selectedEpisode?.number;
               final progress =
                   episodeProgress['${currentSeason.number}:${episode.number}'];
-              return ListTile(
-                selected: selected,
-                selectedTileColor: PilemColors.surfaceRaised,
-                leading: CircleAvatar(
-                  backgroundColor: selected
-                      ? PilemColors.accent
-                      : PilemColors.surfaceRaised,
-                  foregroundColor: selected
-                      ? PilemColors.onAccent
-                      : PilemColors.text,
-                  child: Text('${episode.number}'),
-                ),
-                title: Text(
-                  episode.title ?? 'Episode ${episode.number}',
-                  style: const TextStyle(color: PilemColors.text),
-                ),
-                subtitle: progress == null
-                    ? null
-                    : Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const SizedBox(height: 4),
-                          LinearProgressIndicator(
-                            value: progress.clamp(0.0, 1.0),
-                            minHeight: 4,
-                            backgroundColor: PilemColors.border,
-                            valueColor:
-                                const AlwaysStoppedAnimation<Color>(
-                                  PilemColors.accent,
-                                ),
+              final subLabel = progress != null
+                  ? 'Lanjut ${(progress * 100).round()}%'
+                  : (selected ? 'Dipilih' : null);
+              return Material(
+                color: selected ? PilemColors.accent : PilemColors.surface,
+                borderRadius: BorderRadius.circular(PilemColors.radiusMd),
+                child: InkWell(
+                  onTap: () => onSelectEpisode(episode),
+                  onLongPress: episode.overview == null
+                      ? null
+                      : () => onShowEpisodeSynopsis(episode: episode),
+                  borderRadius: BorderRadius.circular(PilemColors.radiusMd),
+                  child: Container(
+                    constraints: const BoxConstraints(
+                      minWidth: 96,
+                      minHeight: 44,
+                    ),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(PilemColors.radiusMd),
+                      border: Border.all(
+                        color: selected
+                            ? Colors.transparent
+                            : PilemColors.border,
+                      ),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Episode ${episode.number}',
+                          style: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            color: PilemColors.text,
                           ),
+                        ),
+                        if (subLabel != null) ...[
                           const SizedBox(height: 2),
                           Text(
-                            'Lanjut ${(progress * 100).round()}%',
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: PilemColors.accent,
+                            subLabel,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: selected
+                                  ? Colors.white.withValues(alpha: 0.85)
+                                  : PilemColors.textMuted,
                             ),
                           ),
                         ],
-                      ),
-                trailing: episode.overview == null
-                    ? null
-                    : IconButton(
-                        tooltip: 'Sinopsis episode',
-                        onPressed: () =>
-                            onShowEpisodeSynopsis(episode: episode),
-                        icon: const Icon(
-                          Icons.info_outline,
-                          color: PilemColors.textMuted,
-                        ),
-                      ),
-                onTap: () => onSelectEpisode(episode),
+                      ],
+                    ),
+                  ),
+                ),
               );
-            },
+            }).toList(),
           ),
       ],
     );
@@ -1059,8 +1158,57 @@ class _StreamsSection extends StatelessWidget {
               borderRadius: BorderRadius.circular(PilemColors.radiusMd),
               border: Border.all(color: PilemColors.border),
             ),
+            clipBehavior: Clip.antiAlias,
             child: Column(
               children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 12,
+                  ),
+                  decoration: const BoxDecoration(
+                    border: Border(
+                      bottom: BorderSide(color: PilemColors.border),
+                    ),
+                  ),
+                  child: const Row(
+                    children: [
+                      SizedBox(
+                        width: 72,
+                        child: Text(
+                          'KUALITAS',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            letterSpacing: 0.6,
+                            color: PilemColors.textMuted,
+                          ),
+                        ),
+                      ),
+                      SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          'RILIS & UKURAN',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            letterSpacing: 0.6,
+                            color: PilemColors.textMuted,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        'AKSI',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: 0.6,
+                          color: PilemColors.textMuted,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
                 for (var i = 0; i < releases.length; i++) ...[
                   if (i > 0) const Divider(height: 1),
                   _StreamRow(
@@ -1154,6 +1302,7 @@ class _StreamRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final compact = MediaQuery.sizeOf(context).width < 640;
     return InkWell(
       onTap: onSelect,
       child: Container(
@@ -1167,74 +1316,156 @@ class _StreamRow extends StatelessWidget {
             ),
           ),
         ),
-        child: Row(
-          children: [
-            Container(
-              height: 24,
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: PilemColors.surfaceRaised,
-                borderRadius: BorderRadius.circular(999),
-                border: Border.all(color: PilemColors.border),
-              ),
-              child: Text(
-                release.quality.label,
-                style: const TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: PilemColors.text,
-                ),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+        child: compact
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text(
-                    release.filename,
-                    style: const TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                      color: PilemColors.text,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                  Row(
+                    children: [
+                      Container(
+                        height: 24,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: PilemColors.surfaceRaised,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: PilemColors.border),
+                        ),
+                        child: Text(
+                          release.quality.label,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: PilemColors.text,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          release.filename,
+                          style: const TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: PilemColors.text,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    [
-                      if (release.codec != null) release.codec!,
-                      formatFileSize(release.sizeBytes),
-                      if (release.isDash) 'DASH',
-                    ].join(' • '),
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: PilemColors.textMuted,
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          [
+                            if (release.codec != null) release.codec!,
+                            formatFileSize(release.sizeBytes),
+                            if (release.isDash) 'DASH',
+                          ].join(' • '),
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: PilemColors.textMuted,
+                          ),
+                        ),
+                      ),
+                      PilemBounceTap(
+                        onTap: busy ? null : onPlay,
+                        child: ElevatedButton(
+                          onPressed: busy ? null : onPlay,
+                          style: ElevatedButton.styleFrom(
+                            minimumSize: const Size(0, 34),
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                          ),
+                          child: const Text('Putar'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      PilemBounceTap(
+                        onTap: busy ? null : onDownload,
+                        child: OutlinedButton(
+                          onPressed: busy ? null : onDownload,
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(0, 34),
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                          ),
+                          child: const Text('Unduh'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              )
+            : Row(
+                children: [
+                  Container(
+                    height: 24,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: PilemColors.surfaceRaised,
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: PilemColors.border),
                     ),
+                    child: Text(
+                      release.quality.label,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: PilemColors.text,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          release.filename,
+                          style: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            color: PilemColors.text,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          [
+                            if (release.codec != null) release.codec!,
+                            formatFileSize(release.sizeBytes),
+                            if (release.isDash) 'DASH',
+                          ].join(' • '),
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: PilemColors.textMuted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  ElevatedButton(
+                    onPressed: busy ? null : onPlay,
+                    style: ElevatedButton.styleFrom(
+                      minimumSize: const Size(0, 32),
+                    ),
+                    child: const Text('Putar'),
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton(
+                    onPressed: busy ? null : onDownload,
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(0, 32),
+                    ),
+                    child: const Text('Unduh'),
                   ),
                 ],
               ),
-            ),
-            const SizedBox(width: 12),
-            ElevatedButton(
-              onPressed: busy ? null : onPlay,
-              style: ElevatedButton.styleFrom(
-                minimumSize: const Size(0, 32),
-              ),
-              child: const Text('Putar'),
-            ),
-            const SizedBox(width: 8),
-            OutlinedButton(
-              onPressed: busy ? null : onDownload,
-              style: OutlinedButton.styleFrom(
-                minimumSize: const Size(0, 32),
-              ),
-              child: const Text('Unduh'),
-            ),
-          ],
-        ),
       ),
     );
   }

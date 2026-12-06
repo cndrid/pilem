@@ -376,7 +376,8 @@ void main() {
       expect(info.userAgent.contains('Cronet/135.0.7012.3'), isTrue);
       final parsed = jsonDecode(info.clientInfo) as Map<String, dynamic>;
       expect(parsed['package_name'], 'com.community.oneroom');
-      expect(parsed['sp_code'], '40401');
+      expect(parsed['sp_code'], '51010');
+      expect(parsed['region'], 'ID');
       expect(randomSpoofedIp().split('.').length, 4);
     });
   });
@@ -470,6 +471,51 @@ void main() {
       expect(results[1].mediaType, MediaType.series);
       expect(results[1].seasonCount, 5);
       expect(results[0].provider, 'moviebox');
+    });
+
+    test('browse & detail: ekstrak backdropUrl, rating, dan genre string',
+        () async {
+      final dio = _mockDio((options) {
+        if (options.uri.path.contains('visitor-login')) {
+          return {
+            'data': {'token': _jwt(), 'uid': '123'},
+          };
+        }
+        if (options.uri.path.contains('tab-operating')) {
+          return {
+            'data': {
+              'items': [
+                {
+                  'banner': {
+                    'banners': [
+                      {
+                        'image': {'url': '//cdn.example.com/banner.jpg'},
+                        'subject': {
+                          'subjectId': '777',
+                          'title': 'Film Nusantara',
+                          'subjectType': 1,
+                          'releaseDate': '2025-02-01',
+                          'cover': {'url': '//cdn.example.com/poster.jpg'},
+                          'imdbRatingValue': 8.4,
+                          'genre': 'Drama, Petualangan',
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          };
+        }
+        return _movieBoxRoute(options);
+      });
+      final client = MovieBoxClient(dio: dio);
+      final feed = await client.browse();
+      expect(feed.length, 1);
+      expect(feed.first.posterUrl, 'https://cdn.example.com/poster.jpg');
+      expect(feed.first.backdropUrl, 'https://cdn.example.com/banner.jpg');
+      expect(feed.first.imdbRating, 8.4);
+      expect(feed.first.genres, ['Drama', 'Petualangan']);
     });
 
     test('sesi pengunjung dipakai ulang (satu kali login)', () async {
@@ -591,6 +637,28 @@ void main() {
       expect(results[0].posterUrl, 'https://img.example.com/inception.jpg');
       expect(results[1].mediaType, MediaType.series);
       expect(results[1].seasonCount, 5);
+    });
+
+    test('parseSearchHtml: dukung data-src lazy-load dan URL poster relatif',
+        () {
+      const html = '''
+      <html><body>
+      <a class="movie-card" href="/movie/garuda-2025">
+        <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-src="/wp-content/uploads/garuda.jpg">
+        <span class="movie-card-title">Garuda</span>
+        <span class="movie-card-meta">2025 • Movie</span>
+      </a>
+      </body></html>
+      ''';
+      final results = FourKHdHubClient.parseSearchHtml(
+        'https://4khdhub.one/',
+        html,
+      );
+      expect(results.length, 1);
+      expect(
+        results.first.posterUrl,
+        'https://4khdhub.one/wp-content/uploads/garuda.jpg',
+      );
     });
 
     test('cari lewat client (mock HTML)', () async {

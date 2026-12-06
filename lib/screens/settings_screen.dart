@@ -9,6 +9,8 @@ import '../app_shell.dart';
 import '../data/app_database.dart';
 import '../data/repositories.dart';
 import '../design/pilem_theme.dart';
+import '../models/subtitle_style.dart';
+import '../widgets/subtitle_settings_panel.dart';
 
 /// Versi aplikasi saat ini (sama dengan `version` di pubspec.yaml).
 const String pilemCurrentVersion = '0.1.0';
@@ -144,7 +146,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 4, vsync: this);
+    _tabController = TabController(length: 5, vsync: this);
     _reload();
   }
 
@@ -164,6 +166,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
   Future<_SettingsData> _load() async {
     final settings = ref.read(settingsRepositoryProvider);
     final db = ref.read(appDatabaseProvider);
+    await ref.read(subtitleStyleProvider.notifier).loadFrom(settings);
     final providers = await (db.select(
       db.providers,
     )..orderBy([(t) => OrderingTerm.asc(t.sortOrder)])).get();
@@ -330,6 +333,21 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
     _reload();
   }
 
+  Future<void> _setActiveProvider(ProviderRow row) async {
+    if (!row.enabled) return;
+    ref.read(activeProviderProvider.notifier).set(row.providerKey);
+    await ref
+        .read(settingsRepositoryProvider)
+        .setString('active_provider', row.providerKey);
+    if (!mounted) return;
+    ref
+        .read(toastProvider.notifier)
+        .showSuccess(
+          'Provider utama diganti',
+          'Provider aktif: ${row.displayName}.',
+        );
+  }
+
   Future<void> _checkForUpdates() async {
     if (_checkingUpdate) return;
     setState(() => _checkingUpdate = true);
@@ -461,24 +479,27 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: PilemColors.bg,
-      body: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Text(
-              'Pengaturan',
-              style: TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.w600,
-                color: PilemColors.text,
-              ),
-            ),
-            const SizedBox(height: 4),
-            const Text(
-              'Perubahan tersimpan otomatis.',
-              style: TextStyle(fontSize: 14, color: PilemColors.textMuted),
-            ),
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: pilemMaxContentWidth),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 24, 16, 24),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text(
+                  'Pengaturan',
+                  style: TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w700,
+                    color: PilemColors.text,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                const Text(
+                  'Perubahan tersimpan otomatis.',
+                  style: TextStyle(fontSize: 14, color: PilemColors.textMuted),
+                ),
             const SizedBox(height: 16),
             TabBar(
               controller: _tabController,
@@ -487,6 +508,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
               tabs: const [
                 Tab(text: 'Umum'),
                 Tab(text: 'Sumber Konten'),
+                Tab(text: 'Subtitle'),
                 Tab(text: 'Tampilan'),
                 Tab(text: 'Perawatan'),
               ],
@@ -533,7 +555,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                       ),
                       _ProvidersTab(
                         providers: data.providers,
+                        activeProviderKey: ref.watch(activeProviderProvider),
                         onToggleProvider: _setProviderEnabled,
+                        onSelectActiveProvider: _setActiveProvider,
+                      ),
+                      SubtitleSettingsPanel(
+                        repository: ref.read(settingsRepositoryProvider),
                       ),
                       _AppearanceTab(activeTheme: data.activeTheme),
                       _MaintenanceTab(
@@ -548,6 +575,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
               ),
             ),
           ],
+            ),
+          ),
         ),
       ),
     );
@@ -594,7 +623,9 @@ class _GeneralTab extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 360),
+                constraints: BoxConstraints(
+                  maxWidth: MediaQuery.sizeOf(context).width < 600 ? 220 : 360,
+                ),
                 child: Text(
                   downloadDir,
                   maxLines: 1,
@@ -654,11 +685,15 @@ class _GeneralTab extends StatelessWidget {
 class _ProvidersTab extends StatelessWidget {
   const _ProvidersTab({
     required this.providers,
+    required this.activeProviderKey,
     required this.onToggleProvider,
+    required this.onSelectActiveProvider,
   });
 
   final List<ProviderRow> providers;
+  final String activeProviderKey;
   final void Function(ProviderRow row, bool enabled) onToggleProvider;
+  final ValueChanged<ProviderRow> onSelectActiveProvider;
 
   @override
   Widget build(BuildContext context) {
@@ -681,13 +716,16 @@ class _ProvidersTab extends StatelessWidget {
               final isM1 = _SettingsScreenState._isM1Provider(
                 row.providerKey,
               );
+              final isPrimary = !isM1 && row.providerKey == activeProviderKey;
               return _SettingsRow(
                 label: row.displayName,
                 description: isM1
                     ? 'Tersedia di M1 — belum bisa dipakai.'
                     : _providerDescription(row.providerKey),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
+                trailing: Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 6,
                   children: [
                     if (isM1)
                       Container(
@@ -708,8 +746,47 @@ class _ProvidersTab extends StatelessWidget {
                             color: PilemColors.textMuted,
                           ),
                         ),
+                      )
+                    else if (isPrimary)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: PilemColors.accentSoft,
+                          border: Border.all(color: PilemColors.accent),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: const Text(
+                          'Utama',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: PilemColors.accent,
+                          ),
+                        ),
+                      )
+                    else if (row.enabled)
+                      TextButton(
+                        key: ValueKey('provider-primary-${row.providerKey}'),
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(0, 32),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                        ),
+                        onPressed: () => onSelectActiveProvider(row),
+                        child: const Text(
+                          'Jadikan utama',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: PilemColors.accent,
+                          ),
+                        ),
                       ),
-                    const SizedBox(width: 8),
                     Text(
                       row.enabled ? 'Aktif' : 'Nonaktif',
                       style: const TextStyle(
@@ -717,7 +794,6 @@ class _ProvidersTab extends StatelessWidget {
                         color: PilemColors.textMuted,
                       ),
                     ),
-                    const SizedBox(width: 8),
                     Switch(
                       key: ValueKey('provider-switch-${row.providerKey}'),
                       value: row.enabled,
@@ -882,40 +958,50 @@ class _SettingsRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final compact = MediaQuery.sizeOf(context).width < 600;
+    final labelBlock = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          label,
+          style: const TextStyle(
+            fontSize: 14,
+            fontWeight: FontWeight.w600,
+            color: PilemColors.text,
+          ),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          description,
+          style: const TextStyle(
+            fontSize: 12,
+            color: PilemColors.textMuted,
+          ),
+        ),
+      ],
+    );
     return Container(
       constraints: const BoxConstraints(minHeight: 56),
       padding: const EdgeInsets.symmetric(vertical: 12),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          Expanded(
-            child: Column(
+      child: compact
+          ? Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
-                  label,
-                  style: const TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    color: PilemColors.text,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  description,
-                  style: const TextStyle(
-                    fontSize: 12,
-                    color: PilemColors.textMuted,
-                  ),
-                ),
+                labelBlock,
+                const SizedBox(height: 10),
+                trailing,
+              ],
+            )
+          : Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(child: labelBlock),
+                const SizedBox(width: 16),
+                trailing,
               ],
             ),
-          ),
-          const SizedBox(width: 16),
-          trailing,
-        ],
-      ),
     );
   }
 }

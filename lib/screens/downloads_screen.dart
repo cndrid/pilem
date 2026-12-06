@@ -13,7 +13,7 @@ library;
 import 'dart:async';
 import 'dart:io';
 
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide Title;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 
@@ -23,10 +23,14 @@ import '../data/repositories.dart';
 import '../design/pilem_theme.dart';
 import '../models/catalog.dart';
 import '../services/download_service.dart';
+import '../utils/platform_info.dart';
 
 /// Layar Manajer Unduhan (S21).
 class DownloadsScreen extends ConsumerStatefulWidget {
-  const DownloadsScreen({super.key});
+  const DownloadsScreen({super.key, this.onPlayOffline});
+
+  /// Dipanggil saat tombol "Putar Offline" ditekan pada layar mobile/Android.
+  final ValueChanged<PlaybackSource>? onPlayOffline;
 
   @override
   ConsumerState<DownloadsScreen> createState() => _DownloadsScreenState();
@@ -198,11 +202,38 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
       } else if (Platform.isMacOS) {
         await Process.run('open', [dir]);
       } else {
-        _showError('Membuka folder tidak didukung di sistem ini.');
+        _playOffline(task);
       }
     } catch (_) {
       _showError('Gagal membuka folder tujuan.');
     }
+  }
+
+  void _playOffline(Download task) {
+    final file = File(task.destinationPath);
+    if (!file.existsSync()) {
+      _showError('File unduhan tidak ditemukan di perangkat.');
+      return;
+    }
+    final callback = widget.onPlayOffline;
+    if (callback == null) {
+      ref.read(toastProvider.notifier).showInfo(
+            'Putar Offline',
+            'File siap diputar: ${task.filename}',
+          );
+      return;
+    }
+    callback(
+      PlaybackSource(
+        url: Uri.file(task.destinationPath).toString(),
+        title: Title(
+          provider: task.provider,
+          subjectId: task.subjectId,
+          mediaType: MediaType.movie,
+          title: task.title,
+        ),
+      ),
+    );
   }
 
   Future<void> _resumeAllPending() async {
@@ -234,49 +265,92 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
   @override
   Widget build(BuildContext context) {
     final downloadsAsync = ref.watch(downloadsProvider);
-    return Padding(
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: pilemMaxContentWidth),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 24, 16, 24),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Text(
-                'Unduhan',
-                style: TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w600,
-                  color: PilemColors.text,
-                ),
+              Row(
+                children: [
+                  const Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Manajer Unduhan',
+                          style: TextStyle(
+                            fontSize: 22,
+                            fontWeight: FontWeight.w700,
+                            color: PilemColors.text,
+                          ),
+                        ),
+                        SizedBox(height: 4),
+                        Text(
+                          'Unduhan berjalan di latar — jeda menyimpan file '
+                          '.part agar dapat dilanjutkan dari byte terakhir.',
+                          style: TextStyle(
+                            fontSize: 14,
+                            color: PilemColors.textMuted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Segarkan daftar',
+                    onPressed: _refresh,
+                    icon: const Icon(
+                      Icons.refresh_outlined,
+                      color: PilemColors.text,
+                    ),
+                  ),
+                ],
               ),
-              const Spacer(),
-              IconButton(
-                tooltip: 'Segarkan daftar',
-                onPressed: _refresh,
-                icon: const Icon(
-                  Icons.refresh_outlined,
-                  color: PilemColors.text,
+              const SizedBox(height: 16),
+              if (Platform.isAndroid)
+                Container(
+                  margin: const EdgeInsets.only(bottom: 14),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: PilemColors.accentSoft,
+                    borderRadius: BorderRadius.circular(PilemColors.radiusMd),
+                    border: Border.all(
+                      color: PilemColors.accent.withValues(alpha: 0.35),
+                    ),
+                  ),
+                  child: const Text(
+                    'File disimpan di folder privat aplikasi agar lancar di '
+                    'Android 11–15 tanpa dialog izin storage tambahan.',
+                    style: TextStyle(
+                      fontSize: 12,
+                      height: 1.45,
+                      color: PilemColors.text,
+                    ),
+                  ),
                 ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          if (_pendingChecked && _pending.isNotEmpty && !_pendingDismissed)
-            _PendingBanner(
-              count: _pending.length,
-              onResumeAll: _resumeAllPending,
-              onDismiss: () =>
-                  setState(() => _pendingDismissed = true),
-            ),
-          Expanded(
-            child: downloadsAsync.when(
-              data: (tasks) {
-                if (tasks.isEmpty) return const _EmptyState();
-                return ListView.separated(
-                  itemCount: tasks.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 12),
-                  itemBuilder: (context, index) =>
-                      _DownloadCard(
+              if (_pendingChecked &&
+                  _pending.isNotEmpty &&
+                  !_pendingDismissed)
+                _PendingBanner(
+                  count: _pending.length,
+                  onResumeAll: _resumeAllPending,
+                  onDismiss: () => setState(() => _pendingDismissed = true),
+                ),
+              Expanded(
+                child: downloadsAsync.when(
+                  data: (tasks) {
+                    if (tasks.isEmpty) return const _EmptyState();
+                    final useOfflineAction =
+                        Platform.isAndroid ||
+                        (widget.onPlayOffline != null &&
+                            isCompactLayout(context));
+                    return ListView.separated(
+                      itemCount: tasks.length,
+                      separatorBuilder: (_, _) => const SizedBox(height: 12),
+                      itemBuilder: (context, index) => _DownloadCard(
                         task: tasks[index],
                         live: _live[tasks[index].id],
                         onPause: () => _pause(tasks[index]),
@@ -285,18 +359,23 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
                         onCancel: () => _cancel(tasks[index]),
                         onDelete: () => _delete(tasks[index]),
                         onOpenFolder: () => _openFolder(tasks[index]),
+                        onPlayOffline: useOfflineAction
+                            ? () => _playOffline(tasks[index])
+                            : null,
                       ),
-                );
-              },
-              loading: () => const Center(
-                child: CircularProgressIndicator(),
+                    );
+                  },
+                  loading: () => const Center(
+                    child: CircularProgressIndicator(),
+                  ),
+                  error: (error, _) => _ErrorState(
+                    onRetry: _refresh,
+                  ),
+                ),
               ),
-              error: (error, _) => _ErrorState(
-                onRetry: _refresh,
-              ),
-            ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
@@ -455,6 +534,7 @@ class _DownloadCard extends StatelessWidget {
     required this.onCancel,
     required this.onDelete,
     required this.onOpenFolder,
+    this.onPlayOffline,
   });
 
   final Download task;
@@ -465,6 +545,7 @@ class _DownloadCard extends StatelessWidget {
   final VoidCallback onCancel;
   final VoidCallback onDelete;
   final VoidCallback onOpenFolder;
+  final VoidCallback? onPlayOffline;
 
   @override
   Widget build(BuildContext context) {
@@ -486,27 +567,48 @@ class _DownloadCard extends StatelessWidget {
           children: [
             Row(
               children: [
+                Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    color: PilemColors.surfaceRaised,
+                    borderRadius: BorderRadius.circular(PilemColors.radiusMd),
+                  ),
+                  child: const Icon(
+                    Icons.download_outlined,
+                    size: 22,
+                    color: PilemColors.accent,
+                  ),
+                ),
+                const SizedBox(width: 12),
                 Expanded(
-                  child: Text(
-                    task.title,
-                    style: const TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
-                      color: PilemColors.text,
-                    ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        task.title,
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                          color: PilemColors.text,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        task.filename,
+                        style: const TextStyle(
+                          fontSize: 13,
+                          color: PilemColors.textMuted,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
                   ),
                 ),
                 const SizedBox(width: 12),
                 _StatusChip(status: status),
               ],
-            ),
-            const SizedBox(height: 4),
-            Text(
-              task.filename,
-              style: const TextStyle(
-                fontSize: 12,
-                color: PilemColors.textMuted,
-              ),
             ),
             const SizedBox(height: 12),
             LinearProgressIndicator(
@@ -599,6 +701,7 @@ class _DownloadCard extends StatelessWidget {
             label: 'Batal',
             icon: Icons.close_outlined,
             onPressed: onCancel,
+            danger: true,
           ),
         ];
       case DownloadStatus.paused:
@@ -613,6 +716,7 @@ class _DownloadCard extends StatelessWidget {
             label: 'Batal',
             icon: Icons.close_outlined,
             onPressed: onCancel,
+            danger: true,
           ),
           _actionButton(
             label: 'Hapus',
@@ -626,6 +730,7 @@ class _DownloadCard extends StatelessWidget {
             label: 'Batal',
             icon: Icons.close_outlined,
             onPressed: onCancel,
+            danger: true,
           ),
         ];
       case DownloadStatus.failed:
@@ -645,12 +750,20 @@ class _DownloadCard extends StatelessWidget {
         ];
       case DownloadStatus.completed:
         return [
-          _actionButton(
-            label: 'Buka Folder',
-            icon: Icons.folder_open_outlined,
-            onPressed: onOpenFolder,
-            primary: true,
-          ),
+          if (onPlayOffline != null)
+            _actionButton(
+              label: 'Putar Offline',
+              icon: Icons.play_arrow,
+              onPressed: onPlayOffline!,
+              primary: true,
+            )
+          else
+            _actionButton(
+              label: 'Buka Folder',
+              icon: Icons.folder_open_outlined,
+              onPressed: onOpenFolder,
+              primary: true,
+            ),
           _actionButton(
             label: 'Hapus',
             icon: Icons.delete_outline,
@@ -673,6 +786,7 @@ class _DownloadCard extends StatelessWidget {
     required IconData icon,
     required VoidCallback onPressed,
     bool primary = false,
+    bool danger = false,
   }) {
     final child = Row(
       mainAxisSize: MainAxisSize.min,
@@ -684,6 +798,19 @@ class _DownloadCard extends StatelessWidget {
     );
     if (primary) {
       return ElevatedButton(onPressed: onPressed, child: child);
+    }
+    if (danger) {
+      return OutlinedButton(
+        onPressed: onPressed,
+        style: OutlinedButton.styleFrom(
+          backgroundColor: Colors.transparent,
+          foregroundColor: PilemColors.danger,
+          side: BorderSide(
+            color: PilemColors.danger.withValues(alpha: 0.6),
+          ),
+        ),
+        child: child,
+      );
     }
     return OutlinedButton(onPressed: onPressed, child: child);
   }

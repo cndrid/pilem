@@ -689,9 +689,26 @@ class FourKHdHubClient {
         r'<img\b[^>]*>',
         caseSensitive: false,
       ).firstMatch(segment);
-      final poster = imgTag == null
-          ? null
-          : _attrValue(imgTag.group(0)!, 'src');
+      String? poster;
+      if (imgTag != null) {
+        final tagStr = imgTag.group(0)!;
+        for (final attr in const [
+          'data-src',
+          'data-lazy-src',
+          'data-original',
+          'src',
+        ]) {
+          final candidate = _attrValue(tagStr, attr)?.trim();
+          if (candidate != null &&
+              candidate.isNotEmpty &&
+              !candidate.startsWith('data:image')) {
+            poster = candidate.startsWith('//')
+                ? 'https:$candidate'
+                : base.resolve(candidate).toString();
+            break;
+          }
+        }
+      }
       items.add(
         Title(
           provider: '4khdhub',
@@ -732,7 +749,10 @@ class FourKHdHubClient {
     // Tagline halaman (.movie-tagline) tidak disimpan: model Title
     // tidak punya field tagline.
     final imdbText = _elementText(html, 'imdb-score');
-    final poster = _metaContent(html, 'og:image');
+    final rawPoster = _metaContent(html, 'og:image')?.trim();
+    final poster = rawPoster == null || rawPoster.isEmpty
+        ? null
+        : (rawPoster.startsWith('//') ? 'https:$rawPoster' : rawPoster);
     final year =
         _firstYear(_findMetadata(html, 'Release:')) ??
         _firstYear(_findMetadata(html, 'Last Air:')) ??

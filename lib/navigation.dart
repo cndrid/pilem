@@ -76,3 +76,17 @@ class SearchOpenNotifier extends Notifier<bool> {
 final searchOpenProvider = NotifierProvider<SearchOpenNotifier, bool>(
   SearchOpenNotifier.new,
 );
+
+class SearchMediaTypeFilterNotifier extends Notifier<MediaType?> {
+  @override
+  MediaType? build() => null;
+
+  void set(MediaType? value) => state = value;
+}
+
+/// Filter tipe media aktif untuk layar Cari (null = Semua, movie = Film,
+/// series = Serial).
+final searchMediaTypeFilterProvider =
+    NotifierProvider<SearchMediaTypeFilterNotifier, MediaType?>(
+      SearchMediaTypeFilterNotifier.new,
+    );

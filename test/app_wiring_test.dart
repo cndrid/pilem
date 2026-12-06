@@ -209,12 +209,14 @@ void main() {
     expect(find.text('Beranda'), findsWidgets);
   }
 
-  /// Submit pencarian lewat kolom cari di header.
+  /// Submit pencarian lewat ikon cari di top header → SearchScreen.
   Future<void> searchFromHeader(WidgetTester tester, String query) async {
+    await tester.tap(find.byTooltip('Cari film, serial, dan anime'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SearchScreen), findsOneWidget);
     await tester.enterText(find.byType(TextField).first, query);
     await tester.testTextInput.receiveAction(TextInputAction.search);
     await tester.pumpAndSettle();
-    expect(find.byType(SearchScreen), findsOneWidget);
   }
 
   /// Buka detail hasil pertama.
@@ -393,8 +395,10 @@ void main() {
       isTrue,
     );
 
-    // Sidebar Favorit (teks pertama 'Favorit' di pohon = item sidebar).
-    await tester.tap(find.text('Favorit').first);
+    // Buka Favorit lewat dropdown Lainnya di top header.
+    await tester.tap(find.text('Lainnya'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Favorit').last);
     await tester.pumpAndSettle();
     expect(find.byType(FavoritesScreen), findsOneWidget);
     expect(find.text('Dune: Part Two'), findsWidgets);

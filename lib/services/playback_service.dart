@@ -36,6 +36,8 @@ abstract class PlaybackEngine {
   Stream<String> get errorStream;
   Stream<double> get volumeStream;
   Stream<double> get rateStream;
+  Stream<List<mk.VideoTrack>> get videoTracksStream;
+  Stream<mk.VideoTrack> get videoTrackStream;
 
   Future<void> open(mk.Media media);
   Future<void> play();
@@ -43,6 +45,7 @@ abstract class PlaybackEngine {
   Future<void> seek(Duration position);
   Future<void> setVolume(double volume);
   Future<void> setRate(double rate);
+  Future<void> setVideoTrack(mk.VideoTrack track);
   Future<void> setSubtitleTrack(mk.SubtitleTrack track);
   Future<void> stop();
   Future<void> dispose();
@@ -82,6 +85,14 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
   Stream<double> get rateStream => _player.stream.rate;
 
   @override
+  Stream<List<mk.VideoTrack>> get videoTracksStream =>
+      _player.stream.tracks.map((tracks) => tracks.video);
+
+  @override
+  Stream<mk.VideoTrack> get videoTrackStream =>
+      _player.stream.track.map((track) => track.video);
+
+  @override
   Future<void> open(mk.Media media) => _player.open(media);
 
   @override
@@ -99,6 +110,10 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
 
   @override
   Future<void> setRate(double rate) => _player.setRate(rate);
+
+  @override
+  Future<void> setVideoTrack(mk.VideoTrack track) =>
+      _player.setVideoTrack(track);
 
   @override
   Future<void> setSubtitleTrack(mk.SubtitleTrack track) =>
@@ -141,6 +156,38 @@ final playbackClockProvider = Provider<DateTime Function()>(
 // State pemutaran (diekspos via Riverpod)
 // ---------------------------------------------------------------------------
 
+/// Satu opsi resolusi/kualitas video yang dapat dipilih di layar pemutar.
+class VideoQualityOption {
+  const VideoQualityOption({
+    required this.id,
+    required this.label,
+    this.detail,
+    this.height,
+    this.videoTrack,
+    this.release,
+  });
+
+  /// Identifier unik untuk menyamakan pilihan aktif di menu.
+  final String id;
+
+  /// Label singkat tampil di tombol & menu, mis. `'1080p'`, `'720p'`, `'Otomatis'`.
+  final String label;
+
+  /// Info tambahan opsional (codec / dimensi / ukuran file).
+  final String? detail;
+
+  /// Tinggi piksel jika diketahui (mis. 1080, 720, 2160).
+  final int? height;
+
+  /// Trek video engine untuk stream adaptif multi-kualitas (DASH/HLS).
+  final mk.VideoTrack? videoTrack;
+
+  /// Rilis alternatif untuk berpindah resolusi lintas URL/stream.
+  final Release? release;
+
+  bool get isAuto => videoTrack?.id == 'auto';
+}
+
 /// State pemutaran yang dibaca UI ([PlayerScreen] dan pemanggil lain).
 class PlaybackState {
   const PlaybackState({
@@ -153,6 +200,9 @@ class PlaybackState {
     this.rate = 1.0,
     this.selectedSubtitle,
     this.subtitlesEnabled = false,
+    this.qualityOptions = const [],
+    this.selectedQuality,
+    this.isSwitchingQuality = false,
     this.error,
   });
 
@@ -183,11 +233,36 @@ class PlaybackState {
   /// true bila subtitle sedang tampil.
   final bool subtitlesEnabled;
 
+  /// Daftar opsi resolusi yang tersedia saat memutar.
+  final List<VideoQualityOption> qualityOptions;
+
+  /// Opsi resolusi yang sedang aktif (null bila belum ditentukan).
+  final VideoQualityOption? selectedQuality;
+
+  /// true saat sedang mengganti rilis resolusi ke stream lain.
+  final bool isSwitchingQuality;
+
   /// Pesan error ramah terakhir (null bila tidak ada error).
   final String? error;
 
   bool get hasSource => source != null;
   bool get hasError => error != null;
+
+  /// Label resolusi singkat yang tampil di kontrol pemutar.
+  String get qualityLabel {
+    if (selectedQuality != null) return selectedQuality!.label;
+    final activeQuality = source?.activeRelease?.quality;
+    if (activeQuality != null &&
+        activeQuality != ReleaseQuality.unknown &&
+        activeQuality != ReleaseQuality.multi) {
+      return activeQuality.label;
+    }
+    final maxH = source?.maxHeight;
+    if (maxH != null && maxH > 0) {
+      return maxH >= 2160 ? '4K' : '${maxH}p';
+    }
+    return 'Otomatis';
+  }
 
   /// Label posisi tampil, mis. '12:34'.
   String get positionLabel => _formatDuration(position);
@@ -208,6 +283,9 @@ class PlaybackState {
     Object? rate = _unset,
     Object? selectedSubtitle = _unset,
     Object? subtitlesEnabled = _unset,
+    Object? qualityOptions = _unset,
+    Object? selectedQuality = _unset,
+    Object? isSwitchingQuality = _unset,
     Object? error = _unset,
   }) {
     return PlaybackState(
@@ -224,6 +302,15 @@ class PlaybackState {
       subtitlesEnabled: subtitlesEnabled == _unset
           ? this.subtitlesEnabled
           : subtitlesEnabled as bool,
+      qualityOptions: qualityOptions == _unset
+          ? this.qualityOptions
+          : qualityOptions as List<VideoQualityOption>,
+      selectedQuality: selectedQuality == _unset
+          ? this.selectedQuality
+          : selectedQuality as VideoQualityOption?,
+      isSwitchingQuality: isSwitchingQuality == _unset
+          ? this.isSwitchingQuality
+          : isSwitchingQuality as bool,
       error: error == _unset ? this.error : error as String?,
     );
   }
@@ -284,6 +371,13 @@ class PlaybackService extends Notifier<PlaybackState> {
   /// Apakah token sudah di-refresh sekali untuk sumber yang sedang diputar.
   bool _didRefresh = false;
 
+  /// Trek video real dari engine untuk stream adaptif (DASH/HLS).
+  List<mk.VideoTrack> _engineVideoTracks = const [];
+  mk.VideoTrack? _activeEngineVideoTrack;
+  bool _userPickedVideoTrack = false;
+
+  bool get _hasRealVideoTracks => _engineVideoTracks.length >= 2;
+
   DateTime get _now => _clock?.call() ?? DateTime.now();
 
   /// Player media_kit yang mendasari (untuk widget `Video` di
@@ -307,6 +401,8 @@ class PlaybackService extends Notifier<PlaybackState> {
         engine.errorStream.listen(_onError),
         engine.volumeStream.listen(_onVolume),
         engine.rateStream.listen(_onRate),
+        engine.videoTracksStream.listen(_onVideoTracks),
+        engine.videoTrackStream.listen(_onVideoTrack),
       ]);
     }
     ref.onDispose(() {
@@ -339,6 +435,19 @@ class PlaybackService extends Notifier<PlaybackState> {
     _lastSavedAt = null;
     _completedMarked = false;
     _didRefresh = false;
+    _engineVideoTracks = const [];
+    _activeEngineVideoTrack = null;
+    _userPickedVideoTrack = false;
+
+    final initialQualities = _optionsFromReleases(
+      source.availableReleases,
+      fallbackHeight: source.maxHeight,
+    );
+    final initialSelected = _initialSelectedQuality(
+      initialQualities,
+      source: source,
+    );
+
     state = PlaybackState(
       source: source,
       position: source.resumePosition,
@@ -349,7 +458,15 @@ class PlaybackService extends Notifier<PlaybackState> {
       rate: state.rate,
       selectedSubtitle: source.selectedSubtitle,
       subtitlesEnabled: source.selectedSubtitle != null,
+      qualityOptions: initialQualities,
+      selectedQuality: initialSelected,
+      isSwitchingQuality: false,
     );
+
+    if (source.availableReleases.isEmpty && source.title.subjectId.isNotEmpty) {
+      unawaited(_loadFallbackReleases(source));
+    }
+
     try {
       await _openSource(source);
     } on ProviderException catch (e) {
@@ -444,9 +561,16 @@ class PlaybackService extends Notifier<PlaybackState> {
       );
       return _copySource(
         resolved,
+        title: resolved.title.subjectId.isNotEmpty
+            ? resolved.title
+            : source.title,
         resumePosition: _currentPosition,
         selectedSubtitle:
             resolved.selectedSubtitle ?? source.selectedSubtitle,
+        availableReleases: releases.isNotEmpty
+            ? releases
+            : source.availableReleases,
+        activeRelease: release,
       );
     } on ProviderException {
       rethrow;
@@ -611,6 +735,169 @@ class PlaybackService extends Notifier<PlaybackState> {
     }
   }
 
+  /// Ganti resolusi video saat pemutaran berlangsung (trek DASH/HLS atau rilis).
+  Future<void> selectQuality(VideoQualityOption option) async {
+    final currentSource = _currentSource;
+    if (currentSource == null || state.isSwitchingQuality) return;
+    if (option.id == state.selectedQuality?.id) return;
+
+    // 1. Pindah trek langsung pada stream adaptif (tanpa membuka ulang media).
+    final track = option.videoTrack;
+    if (track != null) {
+      _userPickedVideoTrack = true;
+      try {
+        await _engine?.setVideoTrack(track);
+      } catch (_) {
+        _showErrorToast(
+          'Gagal mengganti resolusi',
+          'Trek resolusi tidak dapat diterapkan.',
+        );
+        return;
+      }
+      state = state.copyWith(selectedQuality: option);
+      _showInfoToast('Resolusi diubah', 'Kualitas video: ${option.label}.');
+      return;
+    }
+
+    // 2. Pindah ke rilis lain.
+    final targetRelease = option.release;
+    if (targetRelease == null) return;
+
+    // Jika rilis DASH memakai URL manifest yang sama dan trek video adaptif
+    // sudah dimuat oleh engine, pilih trek terdekat tanpa memuat ulang.
+    final firstMirrorUrl = targetRelease.mirrors.isNotEmpty
+        ? targetRelease.mirrors.first.resolverUrl
+        : null;
+    if (targetRelease.isDash &&
+        firstMirrorUrl == currentSource.url &&
+        _hasRealVideoTracks) {
+      final wantedHeight = _qualityHeight(targetRelease.quality);
+      final trackOpt = _matchingTrackOptionForHeight(
+        state.qualityOptions,
+        wantedHeight,
+      );
+      if (trackOpt != null && trackOpt.videoTrack != null) {
+        _userPickedVideoTrack = true;
+        try {
+          await _engine?.setVideoTrack(trackOpt.videoTrack!);
+          state = state.copyWith(
+            selectedQuality: option,
+            source: _copySource(currentSource, activeRelease: targetRelease),
+          );
+          _showInfoToast(
+            'Resolusi diubah',
+            'Kualitas video: ${option.label}.',
+          );
+          return;
+        } catch (_) {}
+      }
+    }
+
+    final catalog = _catalog;
+    if (catalog == null) {
+      _showErrorToast(
+        'Gagal mengganti resolusi',
+        'Katalog belum siap, coba lagi sebentar lagi.',
+      );
+      return;
+    }
+
+    final resumeAt = _currentPosition;
+    final wasPlaying = state.isPlaying;
+    final currentRate = state.rate;
+    final currentVolume = state.volume;
+    final currentSub = state.subtitlesEnabled ? state.selectedSubtitle : null;
+
+    await _saveProgress(force: true);
+    state = state.copyWith(
+      isSwitchingQuality: true,
+      isLoading: true,
+      error: null,
+    );
+
+    final PlaybackSource resolved;
+    try {
+      resolved = await catalog.resolvePlaybackSource(
+        targetRelease,
+        quality: targetRelease.quality,
+        subtitle: currentSub,
+      );
+    } on ProviderException catch (e) {
+      state = state.copyWith(isSwitchingQuality: false, isLoading: false);
+      _showErrorToast('Gagal mengganti resolusi', e.userMessage);
+      return;
+    } catch (_) {
+      state = state.copyWith(isSwitchingQuality: false, isLoading: false);
+      _showErrorToast(
+        'Gagal mengganti resolusi',
+        'Resolusi tidak bisa dimuat. Coba lagi.',
+      );
+      return;
+    }
+
+    final nextSource = PlaybackSource(
+      url: resolved.url,
+      headers: resolved.headers,
+      subtitles: resolved.subtitles.isNotEmpty
+          ? resolved.subtitles
+          : currentSource.subtitles,
+      selectedSubtitle: currentSub,
+      maxHeight: resolved.maxHeight,
+      isDash: resolved.isDash,
+      title: resolved.title.subjectId.isNotEmpty
+          ? resolved.title
+          : currentSource.title,
+      seasonNumber: resolved.seasonNumber ?? currentSource.seasonNumber,
+      episodeNumber: resolved.episodeNumber ?? currentSource.episodeNumber,
+      resumePosition: resumeAt,
+      availableReleases: currentSource.availableReleases,
+      activeRelease: targetRelease,
+    );
+
+    _didRefresh = false;
+    _userPickedVideoTrack = false;
+    _engineVideoTracks = const [];
+    _activeEngineVideoTrack = null;
+    _currentSource = nextSource;
+
+    try {
+      await _openSource(nextSource);
+      if (currentRate != 1.0) {
+        await setRate(currentRate);
+      }
+      await setVolume(currentVolume);
+      if (!wasPlaying) {
+        try {
+          await _engine?.pause();
+        } catch (_) {}
+      }
+      state = state.copyWith(
+        source: nextSource,
+        selectedQuality: option,
+        isSwitchingQuality: false,
+        isLoading: false,
+        isPlaying: wasPlaying,
+        error: null,
+      );
+      _showInfoToast('Resolusi diubah', 'Memutar kualitas ${option.label}.');
+    } on ProviderException catch (e) {
+      state = state.copyWith(
+        isSwitchingQuality: false,
+        isLoading: false,
+        error: e.userMessage,
+      );
+      _showErrorToast('Gagal mengganti resolusi', e.userMessage);
+    } catch (_) {
+      const msg = 'Gagal memutar resolusi yang dipilih.';
+      state = state.copyWith(
+        isSwitchingQuality: false,
+        isLoading: false,
+        error: msg,
+      );
+      _showErrorToast('Gagal mengganti resolusi', msg);
+    }
+  }
+
   /// Berhenti + simpan posisi tonton. Dipakai saat menutup layar pemutar.
   Future<void> stop() async {
     await _saveProgress(force: true);
@@ -718,6 +1005,240 @@ class PlaybackService extends Notifier<PlaybackState> {
     if (state.rate != rate) {
       state = state.copyWith(rate: rate);
     }
+  }
+
+  void _onVideoTracks(List<mk.VideoTrack> tracks) {
+    final realTracks = tracks
+        .where(
+          (t) =>
+              t.id != 'auto' &&
+              t.id != 'no' &&
+              t.image != true &&
+              t.albumart != true,
+        )
+        .toList();
+    _engineVideoTracks = realTracks;
+    if (realTracks.length < 2) return;
+
+    final sorted = List<mk.VideoTrack>.from(realTracks)
+      ..sort((a, b) => (b.h ?? 0).compareTo(a.h ?? 0));
+
+    final options = <VideoQualityOption>[
+      VideoQualityOption(
+        id: 'track:auto',
+        label: 'Otomatis',
+        detail: 'Adaptif',
+        videoTrack: mk.VideoTrack.auto(),
+      ),
+      for (final track in sorted)
+        VideoQualityOption(
+          id: 'track:${track.id}',
+          label: _trackLabel(track),
+          detail: _trackDetail(track),
+          height: track.h,
+          videoTrack: track,
+        ),
+    ];
+
+    VideoQualityOption? nextSelected;
+    final maxHeight = _currentSource?.maxHeight;
+    if (!_userPickedVideoTrack && maxHeight != null && maxHeight > 0) {
+      final matched = _matchingTrackOptionForHeight(options, maxHeight);
+      if (matched != null && matched.videoTrack != null) {
+        _userPickedVideoTrack = true;
+        unawaited(_engine?.setVideoTrack(matched.videoTrack!));
+        nextSelected = matched;
+      }
+    }
+
+    nextSelected ??= _matchActiveTrackOption(options, _activeEngineVideoTrack);
+    state = state.copyWith(
+      qualityOptions: options,
+      selectedQuality: nextSelected,
+    );
+  }
+
+  void _onVideoTrack(mk.VideoTrack track) {
+    _activeEngineVideoTrack = track;
+    if (!state.qualityOptions.any((o) => o.videoTrack != null)) return;
+    final matched = _matchActiveTrackOption(state.qualityOptions, track);
+    if (matched != null && matched.id != state.selectedQuality?.id) {
+      state = state.copyWith(selectedQuality: matched);
+    }
+  }
+
+  Future<void> _loadFallbackReleases(PlaybackSource source) async {
+    final catalog = _catalog;
+    if (catalog == null) return;
+    try {
+      final releases = await catalog.getStreams(
+        source.title.provider,
+        source.title.subjectId,
+        season: source.seasonNumber,
+        episode: source.episodeNumber,
+      );
+      if (_currentSource != source || _hasRealVideoTracks || releases.isEmpty) {
+        return;
+      }
+      final updatedSource = _copySource(source, availableReleases: releases);
+      _currentSource = updatedSource;
+      final options = _optionsFromReleases(
+        releases,
+        fallbackHeight: source.maxHeight,
+      );
+      final selected =
+          state.selectedQuality ??
+          _initialSelectedQuality(options, source: updatedSource);
+      state = state.copyWith(
+        source: updatedSource,
+        qualityOptions: options,
+        selectedQuality: selected,
+      );
+    } catch (_) {
+      // Best-effort: kegagalan memuat daftar rilis cadangan tidak memengaruhi video.
+    }
+  }
+
+  static List<VideoQualityOption> _optionsFromReleases(
+    List<Release> releases, {
+    int? fallbackHeight,
+  }) {
+    if (releases.isEmpty) return const [];
+    final seen = <String>{};
+    final unique = <Release>[];
+    for (final r in releases) {
+      final mirrorUrl = r.mirrors.isNotEmpty ? r.mirrors.first.resolverUrl : '';
+      final key = '${r.quality.dbValue}|$mirrorUrl';
+      if (seen.add(key)) {
+        unique.add(r);
+      }
+    }
+    unique.sort((a, b) {
+      final ah = _qualityHeight(a.quality) ?? 0;
+      final bh = _qualityHeight(b.quality) ?? 0;
+      return bh.compareTo(ah);
+    });
+
+    return unique.map((r) {
+      final h = _qualityHeight(r.quality) ?? fallbackHeight;
+      final label = r.quality == ReleaseQuality.unknown ||
+              r.quality == ReleaseQuality.multi
+          ? (h != null && h > 0 ? '${h}p' : 'Otomatis')
+          : r.quality.label;
+      final parts = <String>[
+        if (r.codec != null && r.codec!.isNotEmpty) r.codec!,
+        if (r.sizeBytes != null && r.sizeBytes! > 0) _formatSize(r.sizeBytes!),
+      ];
+      final mirrorUrl = r.mirrors.isNotEmpty ? r.mirrors.first.resolverUrl : '';
+      return VideoQualityOption(
+        id: 'rel:${r.quality.dbValue}:$mirrorUrl',
+        label: label,
+        detail: parts.isEmpty ? null : parts.join(' • '),
+        height: h,
+        release: r,
+      );
+    }).toList();
+  }
+
+  static VideoQualityOption? _initialSelectedQuality(
+    List<VideoQualityOption> options, {
+    required PlaybackSource source,
+  }) {
+    if (options.isEmpty) return null;
+    final active = source.activeRelease;
+    if (active != null) {
+      final activeUrl = active.mirrors.isNotEmpty
+          ? active.mirrors.first.resolverUrl
+          : '';
+      for (final opt in options) {
+        final optUrl = opt.release != null && opt.release!.mirrors.isNotEmpty
+            ? opt.release!.mirrors.first.resolverUrl
+            : '';
+        if (opt.release?.quality == active.quality && optUrl == activeUrl) {
+          return opt;
+        }
+      }
+      for (final opt in options) {
+        if (opt.release?.quality == active.quality) return opt;
+      }
+    }
+    if (source.maxHeight != null) {
+      for (final opt in options) {
+        if (opt.height == source.maxHeight) return opt;
+      }
+    }
+    return options.first;
+  }
+
+  static VideoQualityOption? _matchingTrackOptionForHeight(
+    List<VideoQualityOption> options,
+    int? maxHeight,
+  ) {
+    final tracks = options
+        .where((o) => o.videoTrack != null && !o.isAuto)
+        .toList();
+    if (tracks.isEmpty) return options.firstOrNull;
+    if (maxHeight == null || maxHeight <= 0) return tracks.first;
+    final underOrEqual =
+        tracks.where((o) => o.height != null && o.height! <= maxHeight).toList()
+          ..sort((a, b) => (b.height ?? 0).compareTo(a.height ?? 0));
+    if (underOrEqual.isNotEmpty) return underOrEqual.first;
+    final lowest = List<VideoQualityOption>.from(tracks)
+      ..sort((a, b) => (a.height ?? 0).compareTo(b.height ?? 0));
+    return lowest.first;
+  }
+
+  static VideoQualityOption? _matchActiveTrackOption(
+    List<VideoQualityOption> options,
+    mk.VideoTrack? active,
+  ) {
+    if (options.isEmpty) return null;
+    if (active != null) {
+      if (active.id == 'auto') {
+        return options.firstWhere(
+          (o) => o.isAuto,
+          orElse: () => options.first,
+        );
+      }
+      for (final opt in options) {
+        if (opt.videoTrack?.id == active.id) return opt;
+      }
+    }
+    return options.firstWhere(
+      (o) => o.isAuto,
+      orElse: () => options.first,
+    );
+  }
+
+  static String _trackLabel(mk.VideoTrack track) {
+    final h = track.h;
+    if (h != null && h > 0) {
+      return h >= 2160 ? '4K' : '${h}p';
+    }
+    final title = track.title?.trim();
+    if (title != null && title.isNotEmpty) return title;
+    return 'Trek ${track.id}';
+  }
+
+  static String? _trackDetail(mk.VideoTrack track) {
+    final parts = <String>[
+      if (track.w != null && track.h != null && track.w! > 0 && track.h! > 0)
+        '${track.w}×${track.h}',
+      if (track.codec != null && track.codec!.isNotEmpty) track.codec!,
+      if (track.bitrate != null && track.bitrate! > 0)
+        '${(track.bitrate! / 1000000).toStringAsFixed(1)} Mbps',
+    ];
+    return parts.isEmpty ? null : parts.join(' • ');
+  }
+
+  static String _formatSize(int bytes) {
+    if (bytes >= 1024 * 1024 * 1024) {
+      return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB';
+    }
+    if (bytes >= 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(0)} MB';
+    }
+    return '${(bytes / 1024).toStringAsFixed(0)} KB';
   }
 
   /// Player mencapai akhir (EOF): simpan posisi + tandai selesai.
@@ -841,10 +1362,19 @@ class PlaybackService extends Notifier<PlaybackState> {
     } catch (_) {}
   }
 
+  void _showInfoToast(String title, String message) {
+    try {
+      ref.read(toastProvider.notifier).showInfo(title, message);
+    } catch (_) {}
+  }
+
   static PlaybackSource _copySource(
     PlaybackSource source, {
+    Title? title,
     Duration? resumePosition,
     SubtitleTrack? selectedSubtitle,
+    List<Release>? availableReleases,
+    Release? activeRelease,
   }) {
     return PlaybackSource(
       url: source.url,
@@ -853,10 +1383,12 @@ class PlaybackService extends Notifier<PlaybackState> {
       selectedSubtitle: selectedSubtitle ?? source.selectedSubtitle,
       maxHeight: source.maxHeight,
       isDash: source.isDash,
-      title: source.title,
+      title: title ?? source.title,
       seasonNumber: source.seasonNumber,
       episodeNumber: source.episodeNumber,
       resumePosition: resumePosition ?? source.resumePosition,
+      availableReleases: availableReleases ?? source.availableReleases,
+      activeRelease: activeRelease ?? source.activeRelease,
     );
   }
 }

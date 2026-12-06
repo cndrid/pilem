@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../data/fake_catalog_service.dart';
 import '../design/pilem_theme.dart';
 import '../models/catalog.dart';
+import '../utils/platform_info.dart';
 import '../widgets/poster_card.dart';
 
 /// Jelajah (S03, recon + PRD §5.1).
@@ -76,45 +77,97 @@ class _BrowseScreenState extends ConsumerState<BrowseScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        SizedBox(
-          width: 260,
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(24, 24, 12, 24),
-            children: [
-              const Text(
-                'Jelajah',
-                style: TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w700,
-                  color: PilemColors.text,
-                ),
+    final compact = isCompactLayout(context);
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: pilemMaxContentWidth),
+        child: compact
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SizedBox(
+                    height: 52,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                      itemCount: BrowsePreset.values.length,
+                      separatorBuilder: (_, _) => const SizedBox(width: 8),
+                      itemBuilder: (context, index) {
+                        final preset = BrowsePreset.values[index];
+                        final selected = preset == _preset;
+                        return ChoiceChip(
+                          label: Text(preset.label),
+                          selected: selected,
+                          selectedColor: PilemColors.accentSoft,
+                          backgroundColor: PilemColors.surface,
+                          side: BorderSide(
+                            color: selected
+                                ? PilemColors.accent
+                                : PilemColors.border,
+                          ),
+                          labelStyle: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: selected
+                                ? PilemColors.accentHover
+                                : PilemColors.textMuted2,
+                          ),
+                          onSelected: (_) => _selectPreset(preset),
+                        );
+                      },
+                    ),
+                  ),
+                  Expanded(child: _buildResults(compact: true)),
+                ],
+              )
+            : Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(
+                    width: 260,
+                    child: ListView(
+                      padding: const EdgeInsets.fromLTRB(16, 24, 12, 24),
+                      children: [
+                        const Text(
+                          'Jelajah',
+                          style: TextStyle(
+                            fontSize: 22,
+                            fontWeight: FontWeight.w700,
+                            color: PilemColors.text,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        for (final preset in BrowsePreset.values)
+                          _PresetItem(
+                            preset: preset,
+                            selected: preset == _preset,
+                            onTap: () => _selectPreset(preset),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const VerticalDivider(width: 1),
+                  Expanded(child: _buildResults(compact: false)),
+                ],
               ),
-              const SizedBox(height: 12),
-              for (final preset in BrowsePreset.values)
-                _PresetItem(
-                  preset: preset,
-                  selected: preset == _preset,
-                  onTap: () => _selectPreset(preset),
-                ),
-            ],
-          ),
-        ),
-        const VerticalDivider(width: 1),
-        Expanded(child: _buildResults()),
-      ],
+      ),
     );
   }
 
-  Widget _buildResults() {
+  Widget _buildResults({required bool compact}) {
+    final padding = compact
+        ? const EdgeInsets.fromLTRB(16, 16, 16, 0)
+        : const EdgeInsets.fromLTRB(24, 24, 24, 0);
+    final gridPadding = compact
+        ? const EdgeInsets.fromLTRB(16, 0, 16, 24)
+        : const EdgeInsets.fromLTRB(24, 0, 24, 24);
+    final maxExtent = compact ? 180.0 : 210.0;
     if (_loading) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(24, 24, 24, 0),
+            padding: padding,
             child: Text(
               _preset.label,
               style: const TextStyle(
@@ -127,17 +180,15 @@ class _BrowseScreenState extends ConsumerState<BrowseScreen> {
           const SizedBox(height: 16),
           Expanded(
             child: GridView.builder(
-              padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
-              gridDelegate:
-                  const SliverGridDelegateWithMaxCrossAxisExtent(
-                    maxCrossAxisExtent: 200,
-                    crossAxisSpacing: 12,
-                    mainAxisSpacing: 16,
-                    childAspectRatio: 0.44,
-                  ),
+              padding: gridPadding,
+              gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+                maxCrossAxisExtent: maxExtent,
+                crossAxisSpacing: 16,
+                mainAxisSpacing: 24,
+                childAspectRatio: 0.54,
+              ),
               itemCount: 8,
-              itemBuilder: (context, index) =>
-                  const SkeletonPosterCard(),
+              itemBuilder: (context, index) => const SkeletonPosterCard(),
             ),
           ),
         ],
@@ -218,7 +269,7 @@ class _BrowseScreenState extends ConsumerState<BrowseScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(24, 24, 24, 0),
+          padding: padding,
           child: Text(
             '${_preset.label} • ${_results.length} judul',
             style: const TextStyle(
@@ -231,12 +282,12 @@ class _BrowseScreenState extends ConsumerState<BrowseScreen> {
         const SizedBox(height: 16),
         Expanded(
           child: GridView.builder(
-            padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
-            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-              maxCrossAxisExtent: 200,
-              crossAxisSpacing: 12,
-              mainAxisSpacing: 16,
-              childAspectRatio: 0.44,
+            padding: gridPadding,
+            gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+              maxCrossAxisExtent: maxExtent,
+              crossAxisSpacing: 16,
+              mainAxisSpacing: 24,
+              childAspectRatio: 0.54,
             ),
             itemCount: _results.length,
             itemBuilder: (context, index) {

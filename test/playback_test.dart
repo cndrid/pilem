@@ -12,6 +12,7 @@ import 'package:pilem/data/fake_catalog_service.dart';
 import 'package:pilem/data/repositories.dart';
 import 'package:pilem/design/pilem_theme.dart';
 import 'package:pilem/models/catalog.dart';
+import 'package:pilem/models/subtitle_style.dart';
 import 'package:pilem/screens/player_screen.dart';
 import 'package:pilem/services/playback_service.dart';
 import 'package:sqlite3/open.dart';
@@ -30,6 +31,8 @@ class FakePlaybackEngine implements PlaybackEngine {
   final _errorController = StreamController<String>();
   final _volumeController = StreamController<double>();
   final _rateController = StreamController<double>();
+  final _videoTracksController = StreamController<List<mk.VideoTrack>>();
+  final _videoTrackController = StreamController<mk.VideoTrack>();
 
   @override
   Stream<Duration> get positionStream => _positionController.stream;
@@ -52,6 +55,13 @@ class FakePlaybackEngine implements PlaybackEngine {
   @override
   Stream<double> get rateStream => _rateController.stream;
 
+  @override
+  Stream<List<mk.VideoTrack>> get videoTracksStream =>
+      _videoTracksController.stream;
+
+  @override
+  Stream<mk.VideoTrack> get videoTrackStream => _videoTrackController.stream;
+
   /// Error yang dilempar [open] sebanyak [openThrowCount] kali.
   Object? openError;
   int openThrowCount = 0;
@@ -67,6 +77,7 @@ class FakePlaybackEngine implements PlaybackEngine {
   final List<Duration> seekCalls = [];
   final List<double> volumeCalls = [];
   final List<double> rateCalls = [];
+  final List<mk.VideoTrack> videoTrackCalls = [];
   final List<mk.SubtitleTrack> subtitleTrackCalls = [];
 
   void emitPosition(Duration value) => _positionController.add(value);
@@ -74,6 +85,10 @@ class FakePlaybackEngine implements PlaybackEngine {
   void emitPlaying(bool value) => _playingController.add(value);
   void emitCompleted(bool value) => _completedController.add(value);
   void emitError(String message) => _errorController.add(message);
+  void emitVideoTracks(List<mk.VideoTrack> tracks) =>
+      _videoTracksController.add(tracks);
+  void emitVideoTrack(mk.VideoTrack track) =>
+      _videoTrackController.add(track);
 
   @override
   Future<void> open(mk.Media media) async {
@@ -111,6 +126,11 @@ class FakePlaybackEngine implements PlaybackEngine {
   }
 
   @override
+  Future<void> setVideoTrack(mk.VideoTrack track) async {
+    videoTrackCalls.add(track);
+  }
+
+  @override
   Future<void> setSubtitleTrack(mk.SubtitleTrack track) async {
     if (setSubtitleTrackThrows) throw Exception('subtitle rusak');
     subtitleTrackCalls.add(track);
@@ -130,6 +150,8 @@ class FakePlaybackEngine implements PlaybackEngine {
     await _errorController.close();
     await _volumeController.close();
     await _rateController.close();
+    await _videoTracksController.close();
+    await _videoTrackController.close();
   }
 
   @override
@@ -141,6 +163,7 @@ class FakePlaybackEngine implements PlaybackEngine {
 class FakeCatalogServiceForTest extends FakeCatalogService {
   int refreshCalls = 0;
   bool refreshThrows = false;
+  bool resolveThrows = false;
 
   /// Bila true, [resolvePlaybackSource] mengembalikan URL stream segar
   /// yang berbeda dari URL awal (untuk membuktikan refresh dipakai).
@@ -171,6 +194,9 @@ class FakeCatalogServiceForTest extends FakeCatalogService {
     ReleaseQuality? quality,
     SubtitleTrack? subtitle,
   }) async {
+    if (resolveThrows) {
+      throw ProviderException.busy(release.provider);
+    }
     final resolved = await super.resolvePlaybackSource(
       release,
       quality: quality,
@@ -207,6 +233,8 @@ class FakePlaybackService extends PlaybackService {
   double? lastVolume;
   double? lastRate;
   SubtitleTrack? lastSelectedSubtitle;
+  int selectQualityCalls = 0;
+  VideoQualityOption? lastSelectedQuality;
 
   @override
   PlaybackState build() => _initialState;
@@ -264,6 +292,13 @@ class FakePlaybackService extends PlaybackService {
       selectedSubtitle: track,
       subtitlesEnabled: track != null,
     );
+  }
+
+  @override
+  Future<void> selectQuality(VideoQualityOption option) async {
+    selectQualityCalls++;
+    lastSelectedQuality = option;
+    state = state.copyWith(selectedQuality: option);
   }
 
   @override
@@ -782,6 +817,228 @@ void main() {
         expect(engine.seekCalls.last, Duration.zero);
       });
     });
+
+    group('pemilihan resolusi saat memutar', () {
+      test('DASH/HLS mengisi opsi dari trek video dan ganti tanpa open ulang',
+          () async {
+        final dashSource = PlaybackSource(
+          url: 'https://stream.pilem.local/4k/manifest.mpd',
+          isDash: true,
+          title: _movieTitle,
+        );
+        await service.play(source: dashSource);
+        engine.emitVideoTracks([
+          mk.VideoTrack.auto(),
+          const mk.VideoTrack('v1080', null, null, w: 1920, h: 1080),
+          const mk.VideoTrack('v720', null, null, w: 1280, h: 720),
+          const mk.VideoTrack('v480', null, null, w: 854, h: 480),
+        ]);
+        await _flush();
+
+        final state = container.read(playbackServiceProvider);
+        expect(
+          state.qualityOptions.map((o) => o.label).toList(),
+          ['Otomatis', '1080p', '720p', '480p'],
+        );
+        expect(state.selectedQuality?.isAuto, isTrue);
+
+        final opt720 =
+            state.qualityOptions.firstWhere((o) => o.label == '720p');
+        await service.selectQuality(opt720);
+
+        expect(engine.openCalls, 1);
+        expect(engine.videoTrackCalls.last.id, 'v720');
+        expect(
+          container.read(playbackServiceProvider).selectedQuality?.label,
+          '720p',
+        );
+      });
+
+      test('maxHeight awal 720 otomatis memilih trek 720p saat trek DASH masuk',
+          () async {
+        final dash720 = PlaybackSource(
+          url: 'https://stream.pilem.local/manifest.mpd',
+          isDash: true,
+          maxHeight: 720,
+          title: _movieTitle,
+        );
+        await service.play(source: dash720);
+        engine.emitVideoTracks([
+          mk.VideoTrack.auto(),
+          const mk.VideoTrack('v1080', null, null, w: 1920, h: 1080),
+          const mk.VideoTrack('v720', null, null, w: 1280, h: 720),
+        ]);
+        await _flush();
+
+        expect(engine.videoTrackCalls.last.id, 'v720');
+        expect(
+          container.read(playbackServiceProvider).selectedQuality?.label,
+          '720p',
+        );
+      });
+
+      test(
+          'pindah rilis 1080p ke 720p mempertahankan posisi, kecepatan, dan subtitle',
+          () async {
+        final rel1080 = Release(
+          provider: 'moviebox',
+          filename: 'Dune 1080p HEVC',
+          quality: ReleaseQuality.p1080,
+          codec: 'HEVC',
+          sizeBytes: 3500000000,
+          mirrors: const [
+            Mirror(
+              label: 'Mirror 1',
+              resolverUrl: 'https://stream.pilem.local/1080p',
+              isDirect: true,
+            ),
+          ],
+        );
+        final rel720 = Release(
+          provider: 'moviebox',
+          filename: 'Dune 720p H.264',
+          quality: ReleaseQuality.p720,
+          codec: 'H.264',
+          sizeBytes: 1200000000,
+          mirrors: const [
+            Mirror(
+              label: 'Mirror 1',
+              resolverUrl: 'https://stream.pilem.local/720p',
+              isDirect: true,
+            ),
+          ],
+        );
+        final initial = PlaybackSource(
+          url: 'https://stream.pilem.local/1080p',
+          subtitles: const [_subtitleId, _subtitleEn],
+          selectedSubtitle: _subtitleId,
+          title: _movieTitle,
+          availableReleases: [rel1080, rel720],
+          activeRelease: rel1080,
+        );
+
+        await service.play(source: initial);
+        engine.emitPlaying(true);
+        engine.emitDuration(const Duration(seconds: 3600));
+        engine.emitPosition(const Duration(seconds: 420));
+        await service.setRate(1.5);
+        await _flush();
+
+        final opt720 = container
+            .read(playbackServiceProvider)
+            .qualityOptions
+            .firstWhere((o) => o.label == '720p');
+        await service.selectQuality(opt720);
+
+        final updated = container.read(playbackServiceProvider);
+        expect(engine.openCalls, 2);
+        expect(engine.openedMedia.last.uri, 'https://stream.pilem.local/720p');
+        expect(engine.seekCalls.last, const Duration(seconds: 420));
+        expect(engine.rateCalls.last, 1.5);
+        expect(engine.subtitleTrackCalls.length, 2);
+        expect(updated.selectedQuality?.label, '720p');
+        expect(updated.isPlaying, isTrue);
+        expect(updated.isSwitchingQuality, isFalse);
+      });
+
+      test('pindah rilis saat jeda tetap mempertahankan status jeda',
+          () async {
+        final rel1080 = Release(
+          provider: 'moviebox',
+          filename: 'Dune 1080p HEVC',
+          quality: ReleaseQuality.p1080,
+          mirrors: const [
+            Mirror(
+              label: 'Mirror 1',
+              resolverUrl: 'https://stream.pilem.local/1080p',
+              isDirect: true,
+            ),
+          ],
+        );
+        final rel720 = Release(
+          provider: 'moviebox',
+          filename: 'Dune 720p H.264',
+          quality: ReleaseQuality.p720,
+          mirrors: const [
+            Mirror(
+              label: 'Mirror 1',
+              resolverUrl: 'https://stream.pilem.local/720p',
+              isDirect: true,
+            ),
+          ],
+        );
+        await service.play(
+          source: PlaybackSource(
+            url: 'https://stream.pilem.local/1080p',
+            title: _movieTitle,
+            availableReleases: [rel1080, rel720],
+            activeRelease: rel1080,
+          ),
+        );
+        engine.emitPosition(const Duration(seconds: 150));
+        await service.pause();
+        await _flush();
+
+        final pausesBefore = engine.pauseCalls;
+        final opt720 = container
+            .read(playbackServiceProvider)
+            .qualityOptions
+            .firstWhere((o) => o.label == '720p');
+        await service.selectQuality(opt720);
+
+        expect(engine.pauseCalls, pausesBefore + 1);
+        expect(container.read(playbackServiceProvider).isPlaying, isFalse);
+      });
+
+      test('gagal resolve rilis baru tidak merusak pemutaran aktif', () async {
+        final rel1080 = Release(
+          provider: 'moviebox',
+          filename: 'Dune 1080p',
+          quality: ReleaseQuality.p1080,
+          mirrors: const [
+            Mirror(
+              label: 'Mirror 1',
+              resolverUrl: 'https://stream.pilem.local/1080p',
+              isDirect: true,
+            ),
+          ],
+        );
+        final rel720 = Release(
+          provider: 'moviebox',
+          filename: 'Dune 720p',
+          quality: ReleaseQuality.p720,
+          mirrors: const [
+            Mirror(
+              label: 'Mirror 1',
+              resolverUrl: 'https://stream.pilem.local/720p',
+              isDirect: true,
+            ),
+          ],
+        );
+        await service.play(
+          source: PlaybackSource(
+            url: 'https://stream.pilem.local/1080p',
+            title: _movieTitle,
+            availableReleases: [rel1080, rel720],
+            activeRelease: rel1080,
+          ),
+        );
+        catalog.resolveThrows = true;
+
+        final opt720 = container
+            .read(playbackServiceProvider)
+            .qualityOptions
+            .firstWhere((o) => o.label == '720p');
+        await service.selectQuality(opt720);
+
+        final current = container.read(playbackServiceProvider);
+        expect(engine.openCalls, 1);
+        expect(current.source?.url, 'https://stream.pilem.local/1080p');
+        expect(current.selectedQuality?.label, '1080p');
+        expect(current.isSwitchingQuality, isFalse);
+        expect(current.isLoading, isFalse);
+      });
+    });
   });
 
   // -- Tes widget PlayerScreen (service palsu, tanpa video nyata) --
@@ -950,5 +1207,247 @@ void main() {
 
       expect(fake.playCalls, 1);
     });
+
+    testWidgets('menu resolusi: pilih 720p memanggil selectQuality',
+        (tester) async {
+      const optAuto = VideoQualityOption(id: 'track:auto', label: 'Otomatis');
+      const opt1080 = VideoQualityOption(
+        id: 'rel:1080p',
+        label: '1080p',
+        detail: 'HEVC • 3.5 GB',
+      );
+      const opt720 = VideoQualityOption(
+        id: 'rel:720p',
+        label: '720p',
+        detail: 'H.264 • 1.2 GB',
+      );
+      final fake = FakePlaybackService(
+        initialState: PlaybackState(
+          source: _movieSource(),
+          position: const Duration(seconds: 60),
+          duration: const Duration(seconds: 3600),
+          isPlaying: false,
+          qualityOptions: const [optAuto, opt1080, opt720],
+          selectedQuality: opt1080,
+        ),
+      );
+      await pumpPlayer(tester, fake: fake, source: _movieSource());
+
+      await tester.tap(find.byTooltip('Resolusi'));
+      await tester.pumpAndSettle();
+      expect(find.text('Otomatis'), findsOneWidget);
+      expect(find.text('1080p'), findsWidgets);
+      expect(find.text('720p'), findsOneWidget);
+
+      await tester.tap(find.text('720p'));
+      await tester.pump();
+      expect(fake.selectQualityCalls, 1);
+      expect(fake.lastSelectedQuality?.label, '720p');
+    });
+
+    testWidgets('indikator mengganti resolusi tampil saat isSwitchingQuality',
+        (tester) async {
+      final fake = FakePlaybackService(
+        initialState: PlaybackState(
+          source: _movieSource(),
+          isLoading: true,
+          isSwitchingQuality: true,
+        ),
+      );
+      await pumpPlayer(
+        tester,
+        fake: fake,
+        source: _movieSource(),
+        autoPlay: false,
+      );
+
+      expect(find.text('Mengganti resolusi…'), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsWidgets);
+    });
+
+    testWidgets(
+        'mode kompak/mobile: sembunyikan slider volume dan ketuk video toggle kontrol',
+        (tester) async {
+      tester.view.physicalSize = const Size(720, 390);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      final fake = FakePlaybackService(
+        initialState: PlaybackState(
+          source: _movieSource(),
+          position: const Duration(seconds: 60),
+          duration: const Duration(seconds: 3600),
+          isPlaying: true,
+        ),
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [playbackServiceProvider.overrideWith(() => fake)],
+          child: MaterialApp(
+            theme: pilemTheme,
+            home: PlayerScreen(source: _movieSource(), autoPlay: false),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      // Hanya 1 Slider (seek), slider volume desktop disembunyikan.
+      expect(find.byType(Slider), findsOneWidget);
+      expect(find.byTooltip('Kunci sentuh'), findsOneWidget);
+
+      // Ketuk kunci sentuh menyembunyikan kontrol utama lalu ketuk buka mengembalikan.
+      await tester.tap(find.byTooltip('Kunci sentuh'));
+      await tester.pump();
+      expect(find.text('Sentuh terkunci • Ketuk untuk buka'), findsOneWidget);
+      expect(find.byType(Slider), findsNothing);
+
+      await tester.tap(find.text('Sentuh terkunci • Ketuk untuk buka'));
+      await tester.pump();
+      expect(find.byType(Slider), findsOneWidget);
+    });
+
+    testWidgets('menu aspek rasio: pilih Zoom / Penuh mengubah mode dan HUD',
+        (tester) async {
+      final fake = FakePlaybackService(
+        initialState: PlaybackState(
+          source: _movieSource(),
+          position: const Duration(seconds: 60),
+          duration: const Duration(seconds: 3600),
+          isPlaying: false,
+        ),
+      );
+      await pumpPlayer(tester, fake: fake, source: _movieSource());
+
+      expect(find.byTooltip('Aspek rasio'), findsOneWidget);
+      await tester.tap(find.byTooltip('Aspek rasio'));
+      await tester.pumpAndSettle();
+
+      for (final mode in PlayerAspectMode.values) {
+        expect(find.text(mode.label), findsOneWidget);
+      }
+
+      await tester.tap(find.text('Zoom / Penuh'));
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(find.text('Zoom'), findsOneWidget);
+      expect(find.text('Zoom / Penuh'), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 2));
+      expect(find.text('Zoom / Penuh'), findsNothing);
+    });
+
+    testWidgets(
+        'geser vertikal kanan ubah volume dan kiri ubah kecerahan layar',
+        (tester) async {
+      tester.view.physicalSize = const Size(720, 390);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      final fake = FakePlaybackService(
+        initialState: PlaybackState(
+          source: _movieSource(),
+          position: const Duration(seconds: 60),
+          duration: const Duration(seconds: 3600),
+          isPlaying: true,
+          volume: 0.4,
+        ),
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [playbackServiceProvider.overrideWith(() => fake)],
+          child: MaterialApp(
+            theme: pilemTheme,
+            home: PlayerScreen(source: _movieSource(), autoPlay: false),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      // Geser naik di bagian kanan (x = 540 dari 720) -> atur volume naik.
+      await tester.dragFrom(const Offset(540, 220), const Offset(0, -100));
+      await tester.pump();
+      expect(fake.lastVolume, isNotNull);
+      expect(fake.lastVolume!, greaterThan(0.4));
+      expect(find.textContaining('Volume '), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.textContaining('Volume '), findsNothing);
+
+      final volumeBeforeLeftSwipe = fake.lastVolume;
+      // Geser naik di bagian kiri (x = 180 dari 720) -> atur kecerahan tanpa sentuh volume.
+      await tester.dragFrom(const Offset(180, 220), const Offset(0, -100));
+      await tester.pump();
+      expect(find.textContaining('Kecerahan '), findsOneWidget);
+      expect(fake.lastVolume, volumeBeforeLeftSwipe);
+
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.textContaining('Kecerahan '), findsNothing);
+
+      // Saat kunci sentuh aktif, geser vertikal diabaikan.
+      await tester.tap(find.byTooltip('Kunci sentuh'));
+      await tester.pump();
+      await tester.dragFrom(const Offset(540, 220), const Offset(0, -100));
+      await tester.pump();
+      expect(fake.lastVolume, volumeBeforeLeftSwipe);
+      expect(find.textContaining('Volume '), findsNothing);
+    });
+
+    testWidgets(
+      'menu subtitle: buka pengaturan subtitle dari player dan ubah gaya live',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        late ProviderContainer container;
+        final fake = FakePlaybackService(
+          initialState: PlaybackState(
+            source: _movieSource(),
+            position: const Duration(seconds: 60),
+            duration: const Duration(seconds: 3600),
+            isPlaying: false,
+          ),
+        );
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [playbackServiceProvider.overrideWith(() => fake)],
+            child: MaterialApp(
+              theme: pilemTheme,
+              home: Consumer(
+                builder: (context, ref, _) {
+                  container = ProviderScope.containerOf(context);
+                  return PlayerScreen(source: _movieSource(), autoPlay: false);
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        await tester.tap(find.byTooltip('Subtitle'));
+        await tester.pumpAndSettle();
+        expect(find.text('Atur tampilan subtitle'), findsOneWidget);
+
+        await tester.tap(find.text('Atur tampilan subtitle'));
+        await tester.pumpAndSettle();
+        expect(find.text('Pengaturan Subtitle'), findsOneWidget);
+
+        final yellowFinder = find.byKey(const ValueKey('sub-color-yellow'));
+        await tester.ensureVisible(yellowFinder);
+        await tester.tap(yellowFinder);
+        await tester.pump();
+
+        final boldFinder = find.byKey(const ValueKey('sub-bold-switch'));
+        await tester.ensureVisible(boldFinder);
+        await tester.tap(boldFinder);
+        await tester.pump();
+
+        final style = container.read(subtitleStyleProvider);
+        expect(style.textColorValue, 0xFFFACC15);
+        expect(style.bold, isTrue);
+
+        await tester.tap(find.byTooltip('Tutup pengaturan subtitle'));
+        await tester.pumpAndSettle();
+        expect(find.text('Pengaturan Subtitle'), findsNothing);
+      },
+    );
   });
 }

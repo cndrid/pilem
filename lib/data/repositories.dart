@@ -1,5 +1,9 @@
+import 'dart:io';
+
 import 'package:drift/drift.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 
 import '../models/catalog.dart';
 import 'app_database.dart';
@@ -502,9 +506,23 @@ class SettingsRepository {
     return (await getString('active_provider')) ?? 'moviebox';
   }
 
-  /// Folder unduhan saat ini (default: `Documents/Unduhan Pilem`).
+  /// Folder unduhan saat ini:
+  /// - Desktop: nilai `download_dir` tersimpan atau `Documents/Unduhan Pilem`.
+  /// - Android: nilai tersimpan bila absolut, atau folder privat aplikasi
+  ///   (`Android/data/id.cndr.pilem/files/Downloads`) agar tidak terblokir
+  ///   Scoped Storage Android 11–15.
   Future<String> get downloadDir async {
-    return (await getString('download_dir')) ?? defaultDownloadDir();
+    final saved = await getString('download_dir');
+    if (Platform.isAndroid) {
+      if (saved != null && saved.isNotEmpty && p.isAbsolute(saved)) {
+        return saved;
+      }
+      final baseDir =
+          (await getExternalStorageDirectory()) ??
+          await getApplicationDocumentsDirectory();
+      return p.join(baseDir.path, 'Downloads');
+    }
+    return saved ?? defaultDownloadDir();
   }
 
   /// Tema aktif saat ini ('pilem' bila belum diatur).

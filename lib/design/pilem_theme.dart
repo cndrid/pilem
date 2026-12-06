@@ -2,24 +2,26 @@ import 'package:material_ui/material_ui.dart';
 
 /// Tema tunggal `pilem` — satu-satunya sumber warna aplikasi.
 ///
-/// Nilai diambil dari `replica/design/tokens.json` (palet resmi yang
-/// diputuskan Pak, 5 Des 2026). JANGAN pakai raw hex di komponen lain:
-/// semua warna lewat [PilemColors] atau [pilemTheme].
+/// Palet resmi Pilem (sesuai preview desain): latar hampir hitam kehijauan
+/// (`#0A0F0D`), panel `#1E2629`, raised `#283237`, border `#333F45`, aksen hijau
+/// zamrud `#19C57D`, bintang emas `#F5C518`, dan bahaya oranye `#F97316`.
 abstract final class PilemColors {
   static const Color bg = Color(0xFF0A0F0D);
   static const Color surface = Color(0xFF1E2629);
   static const Color surfaceRaised = Color(0xFF283237);
   static const Color border = Color(0xFF333F45);
-  static const Color borderInput = Color(0xFF7A8B91);
-  static const Color text = Color(0xFFECFDF5);
-  static const Color textMuted = Color(0xFF9AA5A8);
+  static const Color borderInput = Color(0xFF333F45);
+  static const Color text = Color(0xFFFFFFFF);
+  static const Color textMuted = Color(0xFF9A9A9A);
+  static const Color textMuted2 = Color(0xFFB3B3B3);
   static const Color accent = Color(0xFF19C57D);
   static const Color accentHover = Color(0xFF2BD98F);
   static const Color accentDark = Color(0xFF0E9E63);
-  static const Color onAccent = Color(0xFF0A0F0D);
-  static const Color danger = Color(0xFFF97316); // Oranye, BUKAN merah.
-  static const Color success = Color(0xFF34D399);
-  static const Color warning = Color(0xFFF5C518); // Emas (bintang rating).
+  static const Color accentSoft = Color(0x2919C57D);
+  static const Color onAccent = Color(0xFFFFFFFF);
+  static const Color danger = Color(0xFFF97316);
+  static const Color success = Color(0xFF10B981);
+  static const Color warning = Color(0xFFF5C518);
 
   /// Radius dari tokens.json: sm 4, md 8, lg 12.
   static const double radiusSm = 4;
@@ -27,13 +29,17 @@ abstract final class PilemColors {
   static const double radiusLg = 12;
 }
 
-/// Lebar sidebar navigasi (tokens.json `layout.sidebar-width`).
+/// Lebar maksimum konten utama (`double.infinity` agar konten mengisi penuh
+/// lebar jendela saat aplikasi dimaksimalkan ke layar penuh).
+const double pilemMaxContentWidth = double.infinity;
+
+/// Lebar sidebar lama (dipertahankan untuk kompatibilitas konstanta publik).
 const double pilemSidebarWidth = 240;
 
-/// Tinggi header (tokens.json `layout.header-height`).
-const double pilemHeaderHeight = 56;
+/// Tinggi sticky top header.
+const double pilemHeaderHeight = 64;
 
-/// ThemeData gelap Pilem, diturunkan dari tokens.json.
+/// ThemeData gelap Pilem, selaras dengan preview desain resmi.
 final ThemeData pilemTheme = ThemeData(
   brightness: Brightness.dark,
   scaffoldBackgroundColor: PilemColors.bg,
@@ -52,7 +58,7 @@ final ThemeData pilemTheme = ThemeData(
   textTheme: const TextTheme(
     displayLarge: TextStyle(
       fontSize: 40,
-      fontWeight: FontWeight.w700,
+      fontWeight: FontWeight.w900,
       height: 44 / 40,
       color: PilemColors.text,
     ),
@@ -63,9 +69,9 @@ final ThemeData pilemTheme = ThemeData(
       color: PilemColors.text,
     ),
     titleLarge: TextStyle(
-      fontSize: 20,
-      fontWeight: FontWeight.w600,
-      height: 28 / 20,
+      fontSize: 22,
+      fontWeight: FontWeight.w700,
+      height: 28 / 22,
       color: PilemColors.text,
     ),
     bodyLarge: TextStyle(
@@ -75,9 +81,9 @@ final ThemeData pilemTheme = ThemeData(
       color: PilemColors.text,
     ),
     bodyMedium: TextStyle(
-      fontSize: 14,
+      fontSize: 15,
       fontWeight: FontWeight.w400,
-      height: 20 / 14,
+      height: 22 / 15,
       color: PilemColors.text,
     ),
     bodySmall: TextStyle(
@@ -87,9 +93,9 @@ final ThemeData pilemTheme = ThemeData(
       color: PilemColors.textMuted,
     ),
     labelLarge: TextStyle(
-      fontSize: 14,
+      fontSize: 15,
       fontWeight: FontWeight.w600,
-      height: 20 / 14,
+      height: 20 / 15,
       color: PilemColors.text,
     ),
   ),
@@ -115,7 +121,7 @@ final ThemeData pilemTheme = ThemeData(
   inputDecorationTheme: InputDecorationTheme(
     filled: true,
     fillColor: PilemColors.surface,
-    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
     border: OutlineInputBorder(
       borderRadius: BorderRadius.circular(PilemColors.radiusMd),
       borderSide: const BorderSide(color: PilemColors.borderInput),
@@ -137,7 +143,10 @@ final ThemeData pilemTheme = ThemeData(
   ),
   elevatedButtonTheme: ElevatedButtonThemeData(
     style: ButtonStyle(
-      minimumSize: const WidgetStatePropertyAll(Size(0, 40)),
+      minimumSize: const WidgetStatePropertyAll(Size(0, 44)),
+      padding: const WidgetStatePropertyAll(
+        EdgeInsets.symmetric(horizontal: 16),
+      ),
       backgroundColor: WidgetStateProperty.resolveWith((states) {
         if (states.contains(WidgetState.disabled)) {
           return PilemColors.surface;
@@ -154,14 +163,22 @@ final ThemeData pilemTheme = ThemeData(
         ),
       ),
       textStyle: const WidgetStatePropertyAll(
-        TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+        TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
       ),
     ),
   ),
   outlinedButtonTheme: OutlinedButtonThemeData(
     style: ButtonStyle(
-      minimumSize: const WidgetStatePropertyAll(Size(0, 40)),
-      backgroundColor: const WidgetStatePropertyAll(PilemColors.surfaceRaised),
+      minimumSize: const WidgetStatePropertyAll(Size(0, 44)),
+      padding: const WidgetStatePropertyAll(
+        EdgeInsets.symmetric(horizontal: 16),
+      ),
+      backgroundColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.hovered)) {
+          return PilemColors.surface;
+        }
+        return PilemColors.surfaceRaised;
+      }),
       foregroundColor: const WidgetStatePropertyAll(PilemColors.text),
       side: const WidgetStatePropertyAll(BorderSide(color: PilemColors.border)),
       shape: WidgetStatePropertyAll(
@@ -170,13 +187,13 @@ final ThemeData pilemTheme = ThemeData(
         ),
       ),
       textStyle: const WidgetStatePropertyAll(
-        TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+        TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
       ),
     ),
   ),
   textButtonTheme: TextButtonThemeData(
     style: ButtonStyle(
-      minimumSize: const WidgetStatePropertyAll(Size(0, 40)),
+      minimumSize: const WidgetStatePropertyAll(Size(0, 44)),
       foregroundColor: const WidgetStatePropertyAll(PilemColors.text),
       shape: WidgetStatePropertyAll(
         RoundedRectangleBorder(
@@ -184,12 +201,12 @@ final ThemeData pilemTheme = ThemeData(
         ),
       ),
       textStyle: const WidgetStatePropertyAll(
-        TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+        TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
       ),
     ),
   ),
   dialogTheme: const DialogThemeData(
-    backgroundColor: PilemColors.surfaceRaised,
+    backgroundColor: PilemColors.bg,
     shape: RoundedRectangleBorder(
       borderRadius: BorderRadius.all(Radius.circular(PilemColors.radiusLg)),
       side: BorderSide(color: PilemColors.border),
@@ -202,7 +219,7 @@ final ThemeData pilemTheme = ThemeData(
     contentTextStyle: TextStyle(fontSize: 14, color: PilemColors.text),
   ),
   snackBarTheme: const SnackBarThemeData(
-    backgroundColor: PilemColors.surfaceRaised,
+    backgroundColor: PilemColors.surface,
     contentTextStyle: TextStyle(color: PilemColors.text),
     shape: RoundedRectangleBorder(
       borderRadius: BorderRadius.all(Radius.circular(PilemColors.radiusMd)),
@@ -211,7 +228,7 @@ final ThemeData pilemTheme = ThemeData(
   ),
   progressIndicatorTheme: const ProgressIndicatorThemeData(
     color: PilemColors.accent,
-    linearTrackColor: PilemColors.border,
+    linearTrackColor: PilemColors.surfaceRaised,
     circularTrackColor: PilemColors.border,
   ),
   tabBarTheme: const TabBarThemeData(
