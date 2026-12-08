@@ -1263,6 +1263,60 @@ void main() {
         expect(current.isSwitchingQuality, isFalse);
         expect(current.isLoading, isFalse);
       });
+
+      test('opsi pratinjau ditandai "Pratinjau ~15 mnt" di pemilih kualitas',
+          () async {
+        const preview1080 = Release(
+          provider: 'moviebox',
+          filename: 'Dune 1080p HEVC',
+          quality: ReleaseQuality.p1080,
+          codec: 'HEVC',
+          sizeBytes: 312000000,
+          isDash: true,
+          durationSeconds: 900,
+          isPreview: true,
+          mirrors: [
+            Mirror(
+              label: '1080p HEVC',
+              resolverUrl: 'https://stream.pilem.local/1080p.mpd',
+              isDirect: true,
+            ),
+          ],
+        );
+        const mirror720 = Release(
+          provider: 'moviebox',
+          filename: 'Dune 720p H.264',
+          quality: ReleaseQuality.p720,
+          codec: 'H.264',
+          sizeBytes: 1200000000,
+          mirrors: [
+            Mirror(
+              label: 'Mirror 1',
+              resolverUrl: 'https://stream.pilem.local/720p',
+              isDirect: true,
+            ),
+          ],
+        );
+        await service.play(
+          source: PlaybackSource(
+            url: 'https://stream.pilem.local/720p',
+            title: _movieTitle,
+            availableReleases: [mirror720, preview1080],
+            activeRelease: mirror720,
+          ),
+        );
+        await _flush();
+
+        final options = container.read(playbackServiceProvider).qualityOptions;
+        final opt1080 = options.firstWhere((o) => o.label == '1080p');
+        expect(opt1080.detail, contains('Pratinjau ~15 mnt'));
+        final opt720 = options.firstWhere((o) => o.label == '720p');
+        expect(opt720.detail, isNot(contains('Pratinjau')));
+        expect(
+          container.read(playbackServiceProvider).selectedQuality?.label,
+          '720p',
+        );
+      });
     });
   });
 

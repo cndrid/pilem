@@ -516,7 +516,178 @@ void main() {
     });
   });
 
+  group('CDN tidak-dibatasi + deteksi pratinjau (VIP/mirror)', () {
+    String cfCookie(String resource) {
+      final policy = jsonEncode({
+        'Statement': [
+          {
+            'Resource': resource,
+            'Condition': {
+              'DateLessThan': {'AWS:EpochTime': 1788879894},
+            },
+          },
+        ],
+      });
+      return 'CloudFront-Policy=${base64.encode(utf8.encode(policy))};'
+          'CloudFront-Signature=abc;';
+    }
+
+    String edgeCookie(String prefix) {
+      return 'Edge-Cache-Cookie=urlprefix='
+          '${base64Url.encode(utf8.encode(prefix))}:t=1788879894;';
+    }
+
+    test('playInfoManifestHost: CloudFront-Policy → host Resource', () {
+      expect(
+        playInfoManifestHost({
+          'streams': [
+            {
+              'signCookie': cfCookie(
+                'https://sacdn.hakunaymatata.com/dash/1_0_0_1080_h265_1/*',
+              ),
+            },
+          ],
+        }),
+        'sacdn.hakunaymatata.com',
+      );
+    });
+
+    test('playInfoManifestHost: Edge-Cache urlprefix → host prefix', () {
+      expect(
+        playInfoManifestHost({
+          'data': {
+            'streams': [
+              {
+                'signCookie': edgeCookie(
+                  'https://edge.example.com/dash/1_0_0_1080_h265_1/',
+                ),
+              },
+            ],
+          },
+        }),
+        'edge.example.com',
+      );
+    });
+
+    test('playInfoManifestHost: tanpa cookie → null', () {
+      expect(playInfoManifestHost({'streams': []}), isNull);
+      expect(
+        playInfoManifestHost({
+          'streams': [
+            {'url': 'https://cdn.example.com/film.mp4'},
+          ],
+        }),
+        isNull,
+      );
+    });
+
+    test('isUnpacedDashHost: hanya sacdn.hakunaymatata.com', () {
+      expect(isUnpacedDashHost('sacdn.hakunaymatata.com'), isTrue);
+      expect(isUnpacedDashHost('sacdn.example.com'), isFalse);
+      expect(isUnpacedDashHost('edge.example.com'), isFalse);
+      expect(isUnpacedDashHost(null), isFalse);
+    });
+
+    test('isPreviewStreamUrl: hanya path /preview/', () {
+      expect(
+        isPreviewStreamUrl('https://cdn.example.com/preview/film.mp4'),
+        isTrue,
+      );
+      expect(
+        isPreviewStreamUrl('https://cdn.example.com/film.mp4'),
+        isFalse,
+      );
+      expect(
+        isPreviewStreamUrl('https://cdn.example.com/low/film.mp4'),
+        isFalse,
+      );
+      expect(isPreviewStreamUrl(''), isFalse);
+    });
+
+    test('isPreviewDuration: < 80% durasi judul = pratinjau', () {
+      expect(
+        isPreviewDuration(streamSeconds: 900, titleSeconds: 6600),
+        isTrue,
+      );
+      expect(
+        isPreviewDuration(streamSeconds: 6600, titleSeconds: 6600),
+        isFalse,
+      );
+      expect(
+        isPreviewDuration(streamSeconds: 6000, titleSeconds: 6600),
+        isFalse,
+      );
+      expect(
+        isPreviewDuration(streamSeconds: null, titleSeconds: 6600),
+        isFalse,
+      );
+      expect(
+        isPreviewDuration(streamSeconds: 900, titleSeconds: null),
+        isFalse,
+      );
+    });
+
+    test('parseDurationSeconds: angka = detik, string = menit', () {
+      expect(parseDurationSeconds(6600), 6600);
+      expect(parseDurationSeconds('110'), 6600);
+      expect(parseDurationSeconds('110m'), 6600);
+      expect(parseDurationSeconds('0'), isNull);
+      expect(parseDurationSeconds('0m'), isNull);
+      expect(parseDurationSeconds(''), isNull);
+      expect(parseDurationSeconds(null), isNull);
+    });
+
+    test('releaseToJson/fromJson: durationSeconds + isPreview', () {
+      const release = Release(
+        provider: 'moviebox',
+        filename: 'Dune 1080p hevc',
+        quality: ReleaseQuality.p1080,
+        codec: 'hevc',
+        sizeBytes: 312000000,
+        isDash: true,
+        resourceId: '9999',
+        expiresAt: 1788879894000,
+        durationSeconds: 900,
+        isPreview: true,
+        mirrors: [],
+      );
+      final restored = releaseFromJson(releaseToJson(release));
+      expect(restored.durationSeconds, 900);
+      expect(restored.isPreview, isTrue);
+      expect(restored.filename, 'Dune 1080p hevc');
+      // Cache lama tanpa field baru → default aman.
+      final legacy = releaseFromJson({
+        'provider': 'moviebox',
+        'filename': 'Lama',
+        'quality': '1080p',
+        'mirrors': [],
+      });
+      expect(legacy.durationSeconds, isNull);
+      expect(legacy.isPreview, isFalse);
+    });
+  });
+
   group('MovieBoxClient (mock HTTP)', () {
+    String cfCookie(String resource) {
+      final policy = jsonEncode({
+        'Statement': [
+          {
+            'Resource': resource,
+            'Condition': {
+              'DateLessThan': {'AWS:EpochTime': 1788879894},
+            },
+          },
+        ],
+      });
+      return 'CloudFront-Policy=${base64.encode(utf8.encode(policy))};'
+          'CloudFront-Signature=abc;';
+    }
+
+    String edgeCookie(String prefix) {
+      return 'Edge-Cache-Cookie=urlprefix='
+          '${base64Url.encode(utf8.encode(prefix))}:t=1788879894;';
+    }
+
     test('normalisasi respons cari: tipe, tahun, poster, season', () async {
       final client = MovieBoxClient(dio: _mockDio(_movieBoxRoute));
       final results = await client.search('inception');
@@ -619,6 +790,206 @@ void main() {
       );
       expect(mp4.isDash, isFalse);
       expect(mp4.mirrors.first.headers.containsKey('Cookie'), isFalse);
+    });
+
+    test('streams: play-info diminta dengan isVip=true', () async {
+      final playInfoUris = <Uri>[];
+      final dio = _mockDio((options) {
+        if (options.uri.path.contains('play-info')) {
+          playInfoUris.add(options.uri);
+        }
+        return _movieBoxRoute(options);
+      });
+      final client = MovieBoxClient(dio: dio);
+      await client.streams('123');
+      await client.streams('123', season: 1, episode: 2);
+      expect(playInfoUris, isNotEmpty);
+      for (final uri in playInfoUris) {
+        expect(uri.queryParameters['isVip'], 'true');
+      }
+    });
+
+    test('streams: play-info Edge-Cache dibalapkan ke host unpaced', () async {
+      final dio = _mockDio((options) {
+        final path = options.uri.path;
+        if (path.contains('visitor-login')) {
+          return {
+            'data': {'token': _jwt(), 'uid': '123'},
+          };
+        }
+        if (path.contains('play-info')) {
+          // Host pertama (api6) mengembalikan Edge-Cache (pratinjau);
+          // api5 mengembalikan CloudFront di CDN tidak-dibatasi.
+          final unpaced = options.uri.host == 'api5.aoneroom.com';
+          final cookie = unpaced
+              ? cfCookie(
+                  'https://sacdn.hakunaymatata.com/dash/12345_0_0_1080_h265_518/*',
+                )
+              : edgeCookie(
+                  'https://edge.example.com/dash/12345_0_0_1080_h265_518/',
+                );
+          return {
+            'data': {
+              'title': 'Dune',
+              'displayResolutions': '1080',
+              'streams': [
+                {
+                  'id': '9999',
+                  'format': 'MP4',
+                  'codecName': 'hevc',
+                  'size': '1500000000',
+                  'resolutions': '1080',
+                  'url': 'https://macdn.aoneroom.com/other/x.mp4',
+                  'signCookie': cookie,
+                },
+              ],
+            },
+          };
+        }
+        return _movieBoxRoute(options);
+      });
+      final client = MovieBoxClient(dio: dio);
+      final releases = await client.streams('123');
+      final dash = releases.firstWhere((r) => r.isDash);
+      expect(
+        dash.mirrors.first.resolverUrl,
+        'https://sacdn.hakunaymatata.com/dash/12345_0_0_1080_h265_518/index.mpd',
+      );
+    });
+
+    test('streams: balapan tanpa host unpaced → pakai respons pertama',
+        () async {
+      final dio = _mockDio((options) {
+        final path = options.uri.path;
+        if (path.contains('visitor-login')) {
+          return {
+            'data': {'token': _jwt(), 'uid': '123'},
+          };
+        }
+        if (path.contains('play-info')) {
+          return {
+            'data': {
+              'title': 'Dune',
+              'displayResolutions': '1080',
+              'streams': [
+                {
+                  'id': '9999',
+                  'format': 'MP4',
+                  'codecName': 'hevc',
+                  'size': '1500000000',
+                  'resolutions': '1080',
+                  'url': 'https://macdn.aoneroom.com/other/x.mp4',
+                  'signCookie': edgeCookie(
+                    'https://edge.example.com/dash/12345_0_0_1080_h265_518/',
+                  ),
+                },
+              ],
+            },
+          };
+        }
+        return _movieBoxRoute(options);
+      });
+      final client = MovieBoxClient(dio: dio);
+      final releases = await client.streams('123');
+      final dash = releases.firstWhere((r) => r.isDash);
+      expect(
+        dash.mirrors.first.resolverUrl,
+        'https://edge.example.com/dash/12345_0_0_1080_h265_518/index.mpd',
+      );
+    });
+
+    test('streams: pratinjau 1080p kalah dari mirror full 720p', () async {
+      final dio = _mockDio((options) {
+        final path = options.uri.path;
+        if (path.contains('visitor-login')) {
+          return {
+            'data': {'token': _jwt(), 'uid': '123'},
+          };
+        }
+        if (path.contains('/subject-api/get')) {
+          return {
+            'data': {
+              'title': 'Dune',
+              'duration': 6600,
+              'resourceDetectors': [],
+            },
+          };
+        }
+        if (path.contains('play-info')) {
+          return {
+            'data': {
+              'title': 'Dune',
+              'displayResolutions': '1080,720',
+              'streams': [
+                {
+                  'id': 'p1',
+                  'format': 'MP4',
+                  'codecName': 'hevc',
+                  'size': '312000000',
+                  'resolutions': '1080',
+                  'duration': 900,
+                  'url': 'https://cdn.example.com/film.mp4',
+                  'signCookie': cfCookie(
+                    'https://sacdn.example.com/dash/12345_0_0_1080_h265_518/*',
+                  ),
+                },
+                {
+                  'id': 'p2',
+                  'format': 'MP4',
+                  'codecName': 'hevc',
+                  'size': '200000000',
+                  'resolutions': '720',
+                  'url': 'https://cdn.example.com/preview/film720.mp4',
+                  'signCookie': cfCookie(
+                    'https://sacdn.example.com/dash/12345_0_0_720_h265_518/*',
+                  ),
+                },
+              ],
+            },
+          };
+        }
+        if (path.contains('resource/v2')) {
+          return {
+            'data': {
+              'list': [
+                {
+                  'fileName': 'Dune.2021.720p.WEB-DL.x264',
+                  'resolution': 720,
+                  'codecName': 'x264',
+                  'size': '1200000000',
+                  'se': 0,
+                  'ep': 0,
+                  'resourceId': 'res1',
+                  'resourceLink': 'https://cdn.example.com/dune720.mp4',
+                  'uploadBy': 'WEB',
+                },
+              ],
+            },
+          };
+        }
+        return _movieBoxRoute(options);
+      });
+      final client = MovieBoxClient(dio: dio);
+      final releases = await client.streams('123');
+      expect(releases.length, 3);
+      // Default = mirror full 720p, bukan pratinjau 1080p.
+      expect(releases.first.filename, 'Dune.2021.720p.WEB-DL.x264');
+      expect(releases.first.isPreview, isFalse);
+      expect(releases.first.isDash, isFalse);
+      // Kedua stream play-info ditandai pratinjau (durasi + URL /preview/).
+      final previews = releases.where((r) => r.isPreview).toList();
+      expect(previews.length, 2);
+      expect(
+        previews.map((r) => r.quality).toSet(),
+        {ReleaseQuality.p1080, ReleaseQuality.p720},
+      );
+      final preview1080 = previews.firstWhere(
+        (r) => r.quality == ReleaseQuality.p1080,
+      );
+      expect(preview1080.durationSeconds, 900);
+      // Pratinjau tetap ada di daftar (bisa dipilih manual), tapi di belakang.
+      expect(releases.indexOf(preview1080), greaterThan(0));
+      expect(releases.last.isPreview, isTrue);
     });
 
     test('streams kosong + hanya klip pengumuman → error ramah', () async {
@@ -1173,7 +1544,10 @@ void main() {
       final first = await service.getStreams('moviebox', '123');
       expect(first.length, 6);
       final afterFirst = requests;
-      expect(afterFirst, 4); // login + detail + play-info + resource.
+      // login + detail + play-info + balapan 5 host + resource. Balapan
+      // jalan karena fixture memakai manifest sacdn.example.com, bukan
+      // CDN tidak-dibatasi (sacdn.hakunaymatata.com).
+      expect(afterFirst, 9);
 
       final second = await service.getStreams('moviebox', '123');
       expect(second.length, first.length);
