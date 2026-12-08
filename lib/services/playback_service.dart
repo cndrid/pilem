@@ -1396,6 +1396,12 @@ class PlaybackService extends Notifier<PlaybackState> {
       final parts = <String>[
         if (r.codec != null && r.codec!.isNotEmpty) r.codec!,
         if (r.sizeBytes != null && r.sizeBytes! > 0) _formatSize(r.sizeBytes!),
+        // Pratinjau (stream resmi 15 menit non-VIP) ditandai jelas supaya
+        // tidak dikira film utuh di pemilih kualitas.
+        if (r.isPreview)
+          r.durationSeconds != null && r.durationSeconds! > 0
+              ? 'Pratinjau ~${(r.durationSeconds! / 60).round()} mnt'
+              : 'Pratinjau',
       ];
       final mirrorUrl = r.mirrors.isNotEmpty ? r.mirrors.first.resolverUrl : '';
       return VideoQualityOption(

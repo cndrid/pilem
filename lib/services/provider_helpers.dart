@@ -515,6 +515,91 @@ String cleanSignCookie(String signCookie) {
       .join('; ');
 }
 
+/// Host CDN DASH yang TIDAK dibatasi pratinjau ("unpaced"): manifest
+/// stream utuh MovieBox berada di host ini, sementara stream pratinjau
+/// 15 menit non-VIP dilayani lewat Edge-Cache (host lain).
+const String unpacedDashCdnHost = 'sacdn.hakunaymatata.com';
+
+/// Host manifest DASH pertama dari payload play-info: tiap stream
+/// diturunkan manifest-nya dari `signCookie` (CloudFront-Policy atau
+/// Edge-Cache-Cookie). Null bila tidak ada stream yang menghasilkan
+/// manifest.
+String? playInfoManifestHost(Map<String, dynamic> playInfoPayload) {
+  final data = playInfoPayload['data'];
+  final root = data is Map ? _asMapLike(data) : playInfoPayload;
+  final streams = root['streams'];
+  if (streams is! List) return null;
+  for (final streamRaw in streams) {
+    if (streamRaw is! Map) continue;
+    final signCookie = _strLike(_asMapLike(streamRaw)['signCookie']);
+    if (signCookie == null) continue;
+    final manifest = resolveDashManifestFromPolicy(signCookie);
+    if (manifest == null) continue;
+    final host = Uri.tryParse(manifest)?.host;
+    if (host != null && host.isNotEmpty) return host;
+  }
+  return null;
+}
+
+/// Apakah [host] adalah host CDN DASH yang tidak dibatasi pratinjau.
+bool isUnpacedDashHost(String? host) =>
+    host != null && host == unpacedDashCdnHost;
+
+/// Apakah URL stream ini adalah stream pratinjau: path-nya berawalan
+/// `/preview/` (pola aplikasi MovieBox resmi).
+bool isPreviewStreamUrl(String url) {
+  final path = Uri.tryParse(url)?.path.toLowerCase() ?? '';
+  final firstSegment = path
+      .split('/')
+      .where((s) => s.isNotEmpty)
+      .firstOrNull;
+  return firstSegment == 'preview';
+}
+
+/// Apakah durasi stream ini menandakan pratinjau: durasi stream jauh
+/// lebih pendek dari durasi judul. Ambang 80%: stream utuh durasinya
+/// mendekati durasi judul; pratinjau 15 menit dari film ~2 jam hanya
+/// ~13%. Null bila salah satu durasi tidak diketahui.
+bool isPreviewDuration({
+  required int? streamSeconds,
+  required int? titleSeconds,
+}) {
+  if (streamSeconds == null ||
+      titleSeconds == null ||
+      streamSeconds <= 0 ||
+      titleSeconds <= 0) {
+    return false;
+  }
+  return streamSeconds < titleSeconds * 0.8;
+}
+
+/// Urai durasi dari respons MovieBox ke detik: angka berarti detik,
+/// string `"110"`/`"110m"` berarti menit. Null bila tidak bisa diurai
+/// atau nol (termasuk `"0"` dan `"0m"`).
+int? parseDurationSeconds(dynamic raw) {
+  if (raw is num && raw > 0) return raw.toInt();
+  if (raw is String) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty || trimmed == '0' || trimmed == '0m') {
+      return null;
+    }
+    final minutes = int.tryParse(trimmed.replaceAll(RegExp(r'[^0-9]'), ''));
+    if (minutes != null) return minutes * 60;
+  }
+  return null;
+}
+
+Map<String, dynamic> _asMapLike(dynamic value) {
+  if (value is Map<String, dynamic>) return value;
+  if (value is Map) return Map<String, dynamic>.from(value);
+  return {};
+}
+
+String? _strLike(dynamic value) {
+  if (value is String) return value;
+  return null;
+}
+
 // ---------------------------------------------------------------------------
 // Base64 / ROT13 (rantai GreenMotors 4KHDHub, §2.5)
 // ---------------------------------------------------------------------------

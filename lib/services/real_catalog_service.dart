@@ -183,6 +183,8 @@ Map<String, dynamic> releaseToJson(Release r) => {
   'episodeNumber': r.episodeNumber,
   'resourceId': r.resourceId,
   'expiresAt': r.expiresAt,
+  'durationSeconds': r.durationSeconds,
+  'isPreview': r.isPreview,
   'mirrors': r.mirrors
       .map(
         (m) => {
@@ -230,6 +232,8 @@ Release releaseFromJson(Map<String, dynamic> json) {
     episodeNumber: (json['episodeNumber'] as num?)?.toInt(),
     resourceId: json['resourceId'] as String?,
     expiresAt: (json['expiresAt'] as num?)?.toInt(),
+    durationSeconds: (json['durationSeconds'] as num?)?.toInt(),
+    isPreview: json['isPreview'] as bool? ?? false,
     mirrors: mirrors,
   );
 }

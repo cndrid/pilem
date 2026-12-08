@@ -40,6 +40,20 @@ const List<String> _hosts = [
   'https://api.inmoviebox.com',
 ];
 
+/// Host yang dibalapkan saat play-info pertama masih Edge-Cache
+/// (pratinjau): host yang sama dipakai aplikasi MovieBox resmi untuk
+/// mencari manifest DASH di CDN yang tidak dibatasi pratinjau.
+const List<String> _unpacedRaceHosts = [
+  'https://api6.aoneroom.com',
+  'https://api4sg.aoneroom.com',
+  'https://api5.aoneroom.com',
+  'https://api4.aoneroom.com',
+  'https://api3.aoneroom.com',
+];
+
+/// Anggaran total balapan host play-info (mirip aplikasi MovieBox resmi).
+const Duration _unpacedRaceBudget = Duration(seconds: 5);
+
 /// Status yang memicu coba host berikutnya.
 const List<int> _retryStatuses = [403, 406, 407, 429, 500, 502, 503, 504];
 
@@ -449,6 +463,83 @@ class MovieBoxClient {
       kind: 'hostsExhausted',
       message: 'Semua host MovieBox habis dicoba.',
     );
+  }
+
+  /// Ambil play-info dengan isVip=true, lalu pastikan manifest DASH-nya
+  /// tidak dibatasi pratinjau: bila respons pertama masih Edge-Cache
+  /// (pratinjau 15 menit non-VIP), balapkan play-info yang sama ke
+  /// [_unpacedRaceHosts] dan pakai respons pertama yang manifest-nya
+  /// berada di CDN tidak-dibatasi ([unpacedDashCdnHost]). Bila tidak ada
+  /// host yang memberi manifest tidak-dibatasi, kembalikan respons
+  /// pertama apa adanya — stream pratinjau tetap lebih baik daripada
+  /// tidak ada stream sama sekali.
+  Future<({Map<String, dynamic>? value, Object? error})>
+  _fetchPlayInfoUnpaced(String playInfoPath) async {
+    final first = await _guarded(_request('GET', playInfoPath));
+    final firstPayload = first.value;
+    if (firstPayload == null) return first;
+    final firstHost = playInfoManifestHost(firstPayload);
+    if (firstHost == null || isUnpacedDashHost(firstHost)) return first;
+    try {
+      final raced = await Future.wait(
+        _unpacedRaceHosts.map(
+          (host) => _guarded(_requestSingleHost('GET', playInfoPath, host)),
+        ),
+      ).timeout(_unpacedRaceBudget);
+      for (final result in raced) {
+        final payload = result.value;
+        if (payload != null &&
+            isUnpacedDashHost(playInfoManifestHost(payload))) {
+          return (value: payload, error: null);
+        }
+      }
+    } catch (_) {
+      // Balapan gagal/kelewat anggaran — pakai respons pertama.
+    }
+    return first;
+  }
+
+  /// Satu panggilan API ke satu host tertentu (tanpa rotasi host dan
+  /// tanpa ulang sesi). Dipakai balapan play-info: kegagalan di sini
+  /// bukan fatal, pemanggil lanjut ke host berikut.
+  Future<Map<String, dynamic>> _requestSingleHost(
+    String method,
+    String path,
+    String host,
+  ) async {
+    final token = await ensureSession();
+    final url = '$host$path';
+    final headers = buildSignedHeaders(
+      method: method,
+      url: url,
+      body: null,
+      authToken: token,
+      userAgent: userAgent,
+      clientInfo: _clientInfo,
+      spoofedIp: _spoofedIp,
+      hmacKey: _hmacKey,
+    );
+    final response = await _dio.getUri(
+      Uri.parse(url),
+      options: Options(headers: headers),
+    );
+    await _absorbXUser(response);
+    final status = response.statusCode ?? 0;
+    if (status < 200 || status >= 300) {
+      throw _MbFailure(
+        status: status,
+        kind: 'status',
+        message: 'MovieBox mengembalikan $status.',
+      );
+    }
+    final parsed = _unwrapEnvelope(response.data);
+    if (parsed == null) {
+      throw _MbFailure(
+        kind: 'badPayload',
+        message: 'Respons MovieBox rusak.',
+      );
+    }
+    return parsed;
   }
 
   /// Buka envelope respons: bila badan punya field `data`, pakai isinya;
@@ -914,8 +1005,8 @@ class MovieBoxClient {
       final detailsPath =
           '/wefeed-mobile-bff/subject-api/get?subjectId=$encoded';
       final playInfoPath = season == 0 && episode == 0
-          ? '/wefeed-mobile-bff/subject-api/play-info/v2?subjectId=$encoded'
-          : '/wefeed-mobile-bff/subject-api/play-info/v2?subjectId=$encoded&se=$season&ep=$episode';
+          ? '/wefeed-mobile-bff/subject-api/play-info/v2?subjectId=$encoded&isVip=true'
+          : '/wefeed-mobile-bff/subject-api/play-info/v2?subjectId=$encoded&se=$season&ep=$episode&isVip=true';
       final resourcePath =
           '/wefeed-mobile-bff/subject-api/resource/v2?subjectId=$encoded'
           '&page=1&perPage=20&all=0&startPosition=1&endPosition=1'
@@ -924,7 +1015,7 @@ class MovieBoxClient {
 
       final results = await Future.wait([
         _guarded(_request('GET', detailsPath)),
-        _guarded(_request('GET', playInfoPath)),
+        _fetchPlayInfoUnpaced(playInfoPath),
         _guarded(_request('GET', resourcePath)),
       ]);
       final detailsRes = results[0];
@@ -949,6 +1040,13 @@ class MovieBoxClient {
         return true;
       }
 
+      // Durasi judul (dari detail) dipakai untuk mengenali stream
+      // pratinjau di play-info: stream yang durasinya jauh lebih pendek
+      // dari judul adalah pratinjau 15 menit, bukan film utuh.
+      final titleDurationSeconds = _subjectDurationSeconds(
+        detailsRes.value,
+      );
+
       if (detailsRes.value != null) {
         for (final rel in _detectorReleases(
           detailsRes.value!,
@@ -964,6 +1062,7 @@ class MovieBoxClient {
           playInfoRes.value!,
           season,
           episode,
+          titleDurationSeconds: titleDurationSeconds,
         )) {
           // Rilis per resolusi dari satu stream play-info berbagi URL
           // manifest yang sama — entri terpisah yang sah, jadi dedup
@@ -1045,6 +1144,14 @@ class MovieBoxClient {
         if (res != 0) return res;
         return (b.sizeBytes ?? -1).compareTo(a.sizeBytes ?? -1);
       });
+      // Rilis pratinjau (stream resmi 15 menit non-VIP) diurutkan di
+      // belakang rilis utuh — sort stabil, jadi urutan resolusi/ukuran
+      // di dalam tiap kelompok tetap terjaga. Pemutaran default,
+      // lanjutkan-menonton, dan unduhan memakai releases.first, jadi
+      // semuanya memakai mirror full bila ada.
+      releases.sort(
+        (a, b) => (a.isPreview ? 1 : 0).compareTo(b.isPreview ? 1 : 0),
+      );
       return releases;
     } on ProviderException {
       rethrow;
@@ -1153,14 +1260,24 @@ class MovieBoxClient {
     return null;
   }
 
+  /// Durasi judul (detik) dari payload detail, bila ada — dipakai
+  /// untuk membedakan stream utuh dan pratinjau di play-info.
+  static int? _subjectDurationSeconds(Map<String, dynamic>? detailsJson) {
+    if (detailsJson == null) return null;
+    final data = detailsJson['data'];
+    final root = data is Map ? _asMap(data) : detailsJson;
+    return parseDurationSeconds(root['duration']);
+  }
+
   /// Rilis dari play-info: satu stream dipecah per resolusi; URL putar
   /// final adalah manifest DASH dari `signCookie` (atau URL file bila
   /// cookie tidak menghasilkan manifest dan URL bukan klip pengumuman).
   List<Release> _playInfoReleases(
     Map<String, dynamic> payload,
     int season,
-    int episode,
-  ) {
+    int episode, {
+    int? titleDurationSeconds,
+  }) {
     final data = payload['data'];
     final root = data is Map ? _asMap(data) : payload;
     final rawTitle = _str(root['title']) ?? 'MovieBox Stream';
@@ -1180,6 +1297,15 @@ class MovieBoxClient {
           '1080,720,480';
       final signCookie = _str(stream['signCookie']) ?? '';
       final streamUrl = _str(stream['url']) ?? '';
+      // Pratinjau: URL /preview/ atau durasi stream jauh lebih pendek
+      // dari durasi judul (stream resmi non-VIP hanya 15 menit).
+      final streamDurationSeconds = _int(stream['duration']);
+      final isPreview =
+          isPreviewStreamUrl(streamUrl) ||
+          isPreviewDuration(
+            streamSeconds: streamDurationSeconds,
+            titleSeconds: titleDurationSeconds,
+          );
 
       String? playableUrl;
       var isDash = false;
@@ -1240,6 +1366,8 @@ class MovieBoxClient {
             episodeNumber: episode > 0 ? episode : null,
             resourceId: streamId,
             expiresAt: expiryMs,
+            durationSeconds: streamDurationSeconds,
+            isPreview: isPreview,
             mirrors: [
               Mirror(
                 label: '$resLabel $codecDisplay',
@@ -1288,6 +1416,9 @@ class MovieBoxClient {
       seasonNumber: _int(item['se']),
       episodeNumber: _int(item['ep']),
       resourceId: _str(item['resourceId'] ?? item['id']),
+      // Mirror resource umumnya file utuh; tandai pratinjau hanya bila
+      // tautannya sendiri berada di bawah /preview/.
+      isPreview: isPreviewStreamUrl(link ?? ''),
       mirrors: mirrors,
     );
   }
@@ -1306,6 +1437,8 @@ class MovieBoxClient {
       episodeNumber: rel.episodeNumber,
       resourceId: rel.resourceId,
       expiresAt: rel.expiresAt,
+      durationSeconds: rel.durationSeconds,
+      isPreview: rel.isPreview,
       mirrors: rel.mirrors
           .map(
             (m) => Mirror(
@@ -1369,6 +1502,9 @@ class MovieBoxClient {
         episodeNumber: original.episodeNumber,
         resourceId: original.resourceId,
         expiresAt: original.expiresAt,
+        durationSeconds: original.durationSeconds,
+        // Pratinjau mengikuti mirror pengganti (bukan rilis asal).
+        isPreview: candidate.isPreview,
         mirrors: candidate.mirrors
             .map(
               (m) => Mirror(
