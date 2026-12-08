@@ -169,6 +169,11 @@ class FakeCatalogServiceForTest extends FakeCatalogService {
   /// yang berbeda dari URL awal (untuk membuktikan refresh dipakai).
   bool useRefreshedUrl = false;
 
+  /// Expiry (epoch ms) yang dipakai rilis hasil refresh berikutnya,
+  /// satu nilai per panggilan [refreshStreams]. Bila kosong, rilis
+  /// memakai expiresAt aslinya.
+  final List<int?> refreshExpiries = [];
+
   @override
   Future<List<Release>> refreshStreams(
     String provider,
@@ -179,12 +184,31 @@ class FakeCatalogServiceForTest extends FakeCatalogService {
   }) async {
     refreshCalls++;
     if (refreshThrows) throw ProviderException.expiredToken(provider);
-    return super.refreshStreams(
+    final releases = await super.refreshStreams(
       provider,
       subjectId,
       season: season,
       episode: episode,
       audioId: audioId,
+    );
+    if (refreshExpiries.isEmpty) return releases;
+    final expiry = refreshExpiries.removeAt(0);
+    return releases.map((r) => _withExpiry(r, expiry)).toList();
+  }
+
+  static Release _withExpiry(Release r, int? expiry) {
+    return Release(
+      provider: r.provider,
+      filename: r.filename,
+      quality: r.quality,
+      codec: r.codec,
+      sizeBytes: r.sizeBytes,
+      isDash: r.isDash,
+      seasonNumber: r.seasonNumber,
+      episodeNumber: r.episodeNumber,
+      resourceId: r.resourceId,
+      expiresAt: expiry,
+      mirrors: r.mirrors,
     );
   }
 
@@ -353,6 +377,7 @@ PlaybackSource _movieSource({
   Duration resume = Duration.zero,
   SubtitleTrack? subtitle,
   List<SubtitleTrack> subtitles = const [_subtitleId, _subtitleEn],
+  int? expiresAtMs,
 }) {
   return PlaybackSource(
     url: 'https://stream.pilem.local/1080p',
@@ -361,6 +386,24 @@ PlaybackSource _movieSource({
     selectedSubtitle: subtitle,
     title: _movieTitle,
     resumePosition: resume,
+    activeRelease: expiresAtMs == null
+        ? null
+        : Release(
+            provider: 'moviebox',
+            filename: 'Dune: Part Two 1080p HEVC',
+            quality: ReleaseQuality.p1080,
+            codec: 'HEVC',
+            sizeBytes: 2400000000,
+            expiresAt: expiresAtMs,
+            mirrors: const [
+              Mirror(
+                label: 'Mirror 1',
+                resolverUrl: 'https://stream.pilem.local/1080p',
+                isDirect: true,
+                headers: {'User-Agent': 'Pilem/0.1.0'},
+              ),
+            ],
+          ),
   );
 }
 
@@ -583,7 +626,7 @@ void main() {
       });
     });
 
-    group('refresh token kedaluwarsa (maks 1x)', () {
+    group('refresh token kedaluwarsa', () {
       test('open 403 -> refresh sekali -> putar ulang dengan URL segar',
           () async {
         catalog.useRefreshedUrl = true;
@@ -672,6 +715,188 @@ void main() {
           throwsA(isA<ProviderException>()),
         );
         expect(catalog.refreshCalls, 0);
+      });
+    });
+
+    group('refresh token proaktif + berulang', () {
+      int msFromNow(Duration d) =>
+          now.millisecondsSinceEpoch + d.inMilliseconds;
+
+      Future<void> startPlaying({required int expiresAtMs}) async {
+        await service.play(source: _movieSource(expiresAtMs: expiresAtMs));
+        engine.emitDuration(const Duration(minutes: 112));
+        engine.emitPlaying(true);
+        await _flush();
+      }
+
+      test('belum waktunya -> tidak refresh; 60 dtk sebelum habis -> refresh',
+          () async {
+        final expiry = msFromNow(const Duration(minutes: 15));
+        await startPlaying(expiresAtMs: expiry);
+        engine.emitPosition(const Duration(minutes: 13));
+        await _flush();
+        expect(catalog.refreshCalls, 0);
+
+        // 61 detik sebelum habis: belum waktunya.
+        now = now.add(const Duration(minutes: 13, seconds: 59));
+        engine.emitPosition(const Duration(minutes: 13, seconds: 59));
+        await _flush();
+        expect(catalog.refreshCalls, 0);
+
+        // 59 detik sebelum habis: refresh jalan, lanjut di posisi sama.
+        now = now.add(const Duration(seconds: 2));
+        engine.emitPosition(const Duration(minutes: 14, seconds: 1));
+        await _flush();
+        expect(catalog.refreshCalls, 1);
+        expect(engine.openCalls, 2);
+        expect(
+          engine.seekCalls.last,
+          const Duration(minutes: 14, seconds: 1),
+        );
+        expect(container.read(playbackServiceProvider).isPlaying, isTrue);
+        expect(container.read(playbackServiceProvider).hasError, isFalse);
+      });
+
+      test('refresh berulang untuk token generasi kedua', () async {
+        final expiry1 = msFromNow(const Duration(minutes: 15));
+        final expiry2 = msFromNow(const Duration(minutes: 30));
+        final expiry3 = msFromNow(const Duration(minutes: 45));
+        catalog.refreshExpiries.addAll([expiry2, expiry3]);
+        await startPlaying(expiresAtMs: expiry1);
+        engine.emitPosition(const Duration(minutes: 13));
+        await _flush();
+
+        now = now.add(const Duration(minutes: 14, seconds: 1));
+        engine.emitPosition(const Duration(minutes: 14, seconds: 1));
+        await _flush();
+        expect(catalog.refreshCalls, 1);
+        expect(engine.openCalls, 2);
+
+        now = now.add(const Duration(minutes: 15));
+        engine.emitPosition(const Duration(minutes: 29, seconds: 1));
+        await _flush();
+        expect(catalog.refreshCalls, 2);
+        expect(engine.openCalls, 3);
+        expect(
+          engine.seekCalls.last,
+          const Duration(minutes: 29, seconds: 1),
+        );
+        expect(container.read(playbackServiceProvider).isPlaying, isTrue);
+        expect(container.read(playbackServiceProvider).hasError, isFalse);
+      });
+
+      test('tidak refresh saat dijeda', () async {
+        final expiry = msFromNow(const Duration(minutes: 15));
+        await startPlaying(expiresAtMs: expiry);
+        engine.emitPosition(const Duration(minutes: 5));
+        await _flush();
+        await service.pause();
+        expect(container.read(playbackServiceProvider).isPlaying, isFalse);
+
+        now = now.add(const Duration(minutes: 20));
+        service.checkTokenAndStall();
+        await _flush();
+        expect(catalog.refreshCalls, 0);
+      });
+
+      test('tidak refresh saat sudah dekat akhir', () async {
+        final expiry = msFromNow(const Duration(minutes: 15));
+        await startPlaying(expiresAtMs: expiry);
+        engine.emitPosition(const Duration(minutes: 106));
+        await _flush();
+
+        now = now.add(const Duration(minutes: 20));
+        service.checkTokenAndStall();
+        await _flush();
+        expect(catalog.refreshCalls, 0);
+      });
+
+      test('posisi macet 30 dtk saat memutar -> refresh', () async {
+        final expiry = msFromNow(const Duration(hours: 2));
+        await startPlaying(expiresAtMs: expiry);
+        engine.emitPosition(const Duration(minutes: 10));
+        await _flush();
+        expect(catalog.refreshCalls, 0);
+
+        // 29 detik macet: belum.
+        now = now.add(const Duration(seconds: 29));
+        service.checkTokenAndStall();
+        await _flush();
+        expect(catalog.refreshCalls, 0);
+
+        // 31 detik macet: refresh jalan, lanjut di posisi macet.
+        now = now.add(const Duration(seconds: 2));
+        service.checkTokenAndStall();
+        await _flush();
+        expect(catalog.refreshCalls, 1);
+        expect(engine.openCalls, 2);
+        expect(engine.seekCalls.last, const Duration(minutes: 10));
+        expect(container.read(playbackServiceProvider).isPlaying, isTrue);
+      });
+
+      test('selesai prematur saat token habis (15:02 dari 1:52) -> refresh, '
+          'bukan selesai', () async {
+        final expiry = msFromNow(const Duration(minutes: 15));
+        await startPlaying(expiresAtMs: expiry);
+        engine.emitPosition(const Duration(minutes: 15, seconds: 2));
+        await _flush();
+
+        // Token habis lalu engine mengira video selesai di 15:02.
+        now = now.add(const Duration(minutes: 15, seconds: 1));
+        engine.emitCompleted(true);
+        await _flush();
+        expect(catalog.refreshCalls, 1);
+        expect(engine.openCalls, 2);
+        expect(
+          engine.seekCalls.last,
+          const Duration(minutes: 15, seconds: 2),
+        );
+        expect(container.read(playbackServiceProvider).isPlaying, isTrue);
+        expect((await historyEntry())?.completed, isFalse);
+      });
+
+      test('error 403 berulang setelah jeda 60 dtk -> refresh lagi',
+          () async {
+        await service.play(source: _movieSource());
+        engine.emitError('Failed to open stream: HTTP 403 Forbidden');
+        await _flush();
+        expect(catalog.refreshCalls, 1);
+
+        now = now.add(const Duration(seconds: 61));
+        engine.emitError('Failed to open stream: HTTP 403 Forbidden');
+        await _flush();
+        expect(catalog.refreshCalls, 2);
+        expect(engine.openCalls, 3);
+      });
+
+      test('token baru tidak lebih segar 2x -> berhenti mencoba', () async {
+        final expiry = msFromNow(const Duration(minutes: 15));
+        catalog.refreshExpiries.addAll([expiry, expiry, expiry]);
+        await startPlaying(expiresAtMs: expiry);
+        engine.emitPosition(const Duration(minutes: 13));
+        await _flush();
+        expect(catalog.refreshCalls, 0);
+
+        // Percobaan 1: token baru sama tuanya -> gagal, tidak buka ulang.
+        now = now.add(const Duration(minutes: 14, seconds: 1));
+        engine.emitPosition(const Duration(minutes: 14, seconds: 1));
+        await _flush();
+        expect(catalog.refreshCalls, 1);
+        expect(engine.openCalls, 1);
+
+        // Percobaan 2 (setelah jeda): gagal lagi.
+        now = now.add(const Duration(seconds: 61));
+        engine.emitPosition(const Duration(minutes: 14, seconds: 2));
+        await _flush();
+        expect(catalog.refreshCalls, 2);
+        expect(engine.openCalls, 1);
+
+        // Percobaan 3: sudah habis jatah -> tidak ada panggilan lagi.
+        now = now.add(const Duration(seconds: 61));
+        engine.emitPosition(const Duration(minutes: 14, seconds: 3));
+        await _flush();
+        expect(catalog.refreshCalls, 2);
+        expect(engine.openCalls, 1);
       });
     });
 

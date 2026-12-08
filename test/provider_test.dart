@@ -458,6 +458,64 @@ void main() {
     });
   });
 
+  group('Batas kedaluwarsa token dari signCookie', () {
+    String policyCookie(int epochSeconds) {
+      final policyJson =
+          '{"Statement":[{"Resource":"https://sacdn.example.com/dash/12345_0_0_1080_h265_518/*","Condition":{"DateLessThan":{"AWS:EpochTime":$epochSeconds}}}]}';
+      final b64 = base64.encode(utf8.encode(policyJson));
+      return 'CloudFront-Policy=$b64;CloudFront-Signature=abc;CloudFront-Key-Pair-Id=K123;';
+    }
+
+    test('CloudFront-Policy saja -> DateLessThan', () {
+      expect(cloudFrontExpiryMs(policyCookie(1788879894)), 1788879894 * 1000);
+      expect(signCookieExpiryMs(policyCookie(1788879894)), 1788879894 * 1000);
+      expect(edgeCacheCookieExpiryMs(policyCookie(1788879894)), isNull);
+    });
+
+    test('Edge-Cache-Cookie saja -> t=', () {
+      const dashCookie =
+          'Edge-Cache-Cookie=urlprefix=aHR0cHM6Ly9zYmNkbjMuaGFrdW5heW1hdGF0YS5jb20vZGFzaC8zMjY0NzcyNTg4MzMzMTU3NDI0XzBfMF8xMDgwX2gyNjVfNTYwLw:sign=f1a522f7bf4c548c981ad6efa88925ad:t=1789908742';
+      expect(edgeCacheCookieExpiryMs(dashCookie), 1789908742 * 1000);
+      expect(signCookieExpiryMs(dashCookie), 1789908742 * 1000);
+      expect(cloudFrontExpiryMs(dashCookie), isNull);
+    });
+
+    test('keduanya ada -> yang paling awal menang', () {
+      final policyLebihAwal =
+          '${policyCookie(1788879894)}Edge-Cache-Cookie=urlprefix=xxx:sign=yyy:t=1789908742';
+      expect(signCookieExpiryMs(policyLebihAwal), 1788879894 * 1000);
+
+      final edgeLebihAwal =
+          '${policyCookie(1789908742)}Edge-Cache-Cookie=urlprefix=xxx:sign=yyy:t=1788879894';
+      expect(signCookieExpiryMs(edgeLebihAwal), 1788879894 * 1000);
+    });
+
+    test('tidak ada expiry -> null', () {
+      expect(signCookieExpiryMs(''), isNull);
+      expect(signCookieExpiryMs('CloudFront-Signature=abc;'), isNull);
+      expect(
+        edgeCacheCookieExpiryMs('Edge-Cache-Cookie=urlprefix=xxx:sign=yyy'),
+        isNull,
+      );
+      expect(signCookieExpiryMs('CloudFront-Policy=invalid!!'), isNull);
+    });
+
+    test('t= bukan angka diabaikan', () {
+      expect(
+        edgeCacheCookieExpiryMs(
+          'Edge-Cache-Cookie=urlprefix=xxx:sign=yyy:t=abc',
+        ),
+        isNull,
+      );
+      expect(
+        signCookieExpiryMs(
+          'Edge-Cache-Cookie=urlprefix=xxx:sign=yyy:t=abc',
+        ),
+        isNull,
+      );
+    });
+  });
+
   group('MovieBoxClient (mock HTTP)', () {
     test('normalisasi respons cari: tipe, tahun, poster, season', () async {
       final client = MovieBoxClient(dio: _mockDio(_movieBoxRoute));
