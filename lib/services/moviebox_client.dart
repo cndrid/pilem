@@ -1200,7 +1200,7 @@ class MovieBoxClient {
       if (signCookie.isNotEmpty) {
         headers['Cookie'] = cleanSignCookie(signCookie);
       }
-      final expiryMs = cloudFrontExpiryMs(signCookie);
+      final expiryMs = signCookieExpiryMs(signCookie);
 
       final resolutions = resolutionsStr
           .split(',')

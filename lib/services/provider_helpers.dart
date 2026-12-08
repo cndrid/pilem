@@ -467,6 +467,40 @@ int? cloudFrontExpiryMs(String signCookie) {
   return null;
 }
 
+/// Ambil batas kedaluwarsa token CDN (epoch ms) dari `Edge-Cache-Cookie`:
+/// nilai cookie dipisah `:` dan field `t=<epoch detik>` dibaca
+/// (pola target MovieBox-TUI `edge_cache_cookie_expiry`).
+/// Null bila tidak ada.
+int? edgeCacheCookieExpiryMs(String signCookie) {
+  int? earliest;
+  for (final part in signCookie.split(';')) {
+    final trimmed = part.trim();
+    if (!trimmed.startsWith('Edge-Cache-Cookie=')) continue;
+    final value = trimmed.substring('Edge-Cache-Cookie='.length);
+    for (final field in value.split(':')) {
+      final f = field.trim();
+      if (!f.startsWith('t=')) continue;
+      final parsed = int.tryParse(f.substring(2));
+      if (parsed == null) continue;
+      final ms = parsed * 1000;
+      earliest = earliest == null || ms < earliest ? ms : earliest;
+    }
+  }
+  return earliest;
+}
+
+/// Batas kedaluwarsa token CDN paling awal (epoch ms) dari `signCookie`:
+/// minimum dari `CloudFront-Policy` (`DateLessThan`) dan
+/// `Edge-Cache-Cookie` (`t=`). Null bila keduanya tidak ada.
+int? signCookieExpiryMs(String signCookie) {
+  final candidates = <int>[
+    ?cloudFrontExpiryMs(signCookie),
+    ?edgeCacheCookieExpiryMs(signCookie),
+  ];
+  if (candidates.isEmpty) return null;
+  return candidates.reduce((a, b) => a < b ? a : b);
+}
+
 /// Bersihkan `signCookie` untuk header `Cookie`: buang `;` di ujung,
 /// tiap pasangan di-trim, gabung dengan `"; "`.
 String cleanSignCookie(String signCookie) {

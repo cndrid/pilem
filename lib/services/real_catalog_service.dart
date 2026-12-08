@@ -764,6 +764,7 @@ class RealCatalogService implements CatalogService {
         title: title,
         seasonNumber: release.seasonNumber,
         episodeNumber: release.episodeNumber,
+        activeRelease: release,
       );
     }
 
@@ -787,6 +788,7 @@ class RealCatalogService implements CatalogService {
       title: title,
       seasonNumber: release.seasonNumber,
       episodeNumber: release.episodeNumber,
+      activeRelease: release,
     );
   }
 

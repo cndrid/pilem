@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart' as mk;
 
@@ -17,6 +18,44 @@ const Duration _saveInterval = Duration(seconds: 10);
 
 /// Perubahan posisi minimum agar layak disimpan (mengabaikan jitter).
 const Duration _minPositionChange = Duration(seconds: 2);
+
+/// Refresh token proaktif: berapa lama sebelum kedaluwarsa token.
+/// Token CDN MovieBox berumur pendek (menit); refresh dipicu selagi
+/// video masih berjalan supaya pemutaran tidak terputus di tengah film.
+const Duration _refreshLead = Duration(seconds: 60);
+
+/// Jeda minimum antar percobaan refresh token (anti badai refresh).
+const Duration _minRefreshGap = Duration(seconds: 60);
+
+/// Posisi dianggap macet bila tidak maju selama ini saat sedang memutar.
+const Duration _stallThreshold = Duration(seconds: 30);
+
+/// Interval watchdog berkala (cek kedaluwarsa token + posisi macet).
+const Duration _watchdogInterval = Duration(seconds: 10);
+
+/// Jumlah kegagalan refresh berturut-turut untuk expiry yang sama
+/// sebelum berhenti mencoba dan menampilkan pesan kedaluwarsa.
+const int _maxConsecutiveRefreshFailures = 2;
+
+/// Hasil satu percobaan refresh token ([PlaybackService._attemptRefresh]).
+enum _RefreshOutcome {
+  /// Token baru berhasil di-resolve dan dibuka ulang di posisi yang sama.
+  refreshed,
+
+  /// Sudah ada percobaan refresh yang sedang berjalan.
+  inFlight,
+
+  /// Percobaan terakhir masih dalam [_minRefreshGap].
+  tooSoon,
+
+  /// Sudah [_maxConsecutiveRefreshFailures] kali gagal untuk expiry
+  /// yang sama — berhenti mencoba untuk token ini.
+  exhausted,
+
+  /// Percobaan dilakukan tapi gagal (resolve gagal / token baru tidak
+  /// lebih segar / buka ulang gagal).
+  failed,
+}
 
 // ---------------------------------------------------------------------------
 // Engine pemutar (abstraksi di atas media_kit Player)
@@ -343,7 +382,11 @@ String _formatDuration(Duration duration) {
 /// - melacak posisi tonton ke [WatchHistoryRepository] (berkala tiap 10
 ///   detik bila posisi berubah >= 2 detik, plus saat pause/seek/stop),
 /// - menandai selesai bila progres >= 90% durasi atau mencapai akhir,
-/// - refresh token CDN sekali bila stream kedaluwarsa (403/410).
+/// - refresh token CDN secara proaktif + berulang sebelum kedaluwarsa
+///   (berdasarkan `expiresAt` rilis aktif), plus deteksi posisi macet
+///   dan selesai prematur sebagai jaring pengaman — token MovieBox
+///   berumur pendek (menit), jadi satu kali refresh tidak cukup untuk
+///   film panjang.
 ///
 /// Gagal menyimpan posisi atau memuat subtitle TIDAK PERNAH mematikan
 /// pemutaran — posisi dicoba lagi di kesempatan berikut, subtitle
@@ -368,8 +411,32 @@ class PlaybackService extends Notifier<PlaybackState> {
   DateTime? _lastSavedAt;
   bool _completedMarked = false;
 
-  /// Apakah token sudah di-refresh sekali untuk sumber yang sedang diputar.
-  bool _didRefresh = false;
+  /// Timer watchdog berkala: cek kedaluwarsa token + posisi macet.
+  Timer? _watchdog;
+
+  /// Kapan percobaan refresh token terakhir dimulai (jam
+  /// [playbackClockProvider]).
+  DateTime? _lastRefreshAttemptAt;
+
+  /// Expiry token yang gagal di-refresh + jumlah kegagalan
+  /// berturut-turut untuk expiry tersebut.
+  int? _failedRefreshExpiryMs;
+  int _consecutiveRefreshFailures = 0;
+
+  /// Apakah sedang ada percobaan refresh token yang berjalan.
+  bool _refreshInFlight = false;
+
+  /// Apakah pesan kedaluwarsa sudah ditampilkan untuk sumber ini
+  /// (anti spam toast bila watchdog terus menemukan token mati).
+  bool _expiredNotified = false;
+
+  /// Kapan posisi terakhir kali maju saat memutar (jam
+  /// [playbackClockProvider]).
+  DateTime? _lastPositionAdvanceAt;
+
+  /// Apakah posisi sudah pernah maju sejak sumber dibuka (syarat
+  /// deteksi macet — video yang belum pernah jalan tidak di-refresh).
+  bool _hasPositionAdvanced = false;
 
   /// Trek video real dari engine untuk stream adaptif (DASH/HLS).
   List<mk.VideoTrack> _engineVideoTracks = const [];
@@ -408,7 +475,95 @@ class PlaybackService extends Notifier<PlaybackState> {
     ref.onDispose(() {
       unawaited(dispose());
     });
+    _armWatchdog();
     return const PlaybackState();
+  }
+
+  /// Nyalakan (ulang) timer watchdog berkala. Timer lama selalu
+  /// dibatalkan dulu supaya tidak pernah ada dua timer sekaligus
+  /// (mis. bila [build] dipanggil ulang).
+  void _armWatchdog() {
+    _watchdog?.cancel();
+    _watchdog = Timer.periodic(
+      _watchdogInterval,
+      (_) => checkTokenAndStall(),
+    );
+  }
+
+  /// Reset seluruh pelacakan refresh token + macet untuk sumber baru.
+  void _resetRefreshTracking() {
+    _lastRefreshAttemptAt = null;
+    _failedRefreshExpiryMs = null;
+    _consecutiveRefreshFailures = 0;
+    _refreshInFlight = false;
+    _expiredNotified = false;
+    _lastPositionAdvanceAt = null;
+    _hasPositionAdvanced = false;
+  }
+
+  /// Batas kedaluwarsa token sumber yang sedang diputar (epoch ms),
+  /// dibaca dari rilis aktif — null bila tidak diketahui (mis. file
+  /// lokal / provider tanpa expiry).
+  int? get _currentTokenExpiryMs => _currentSource?.activeRelease?.expiresAt;
+
+  /// Apakah posisi sudah dekat akhir (>= 90% durasi — aturan yang sama
+  /// dengan [isWatchedCompleted]). Durasi yang belum diketahui berarti
+  /// belum dekat akhir.
+  bool _nearEnd() {
+    if (_currentDuration <= Duration.zero) return false;
+    return _currentPosition.inMilliseconds >=
+        (_currentDuration.inMilliseconds * 0.9).round();
+  }
+
+  /// Apakah token saat ini sudah waktunya di-refresh (sudah habis atau
+  /// di dalam [_refreshLead] sebelum habis). False bila expiry tidak
+  /// diketahui — tanpa info expiry, tidak ada alasan mencurigai token.
+  bool _tokenRefreshDue() {
+    final expiryMs = _currentTokenExpiryMs;
+    if (expiryMs == null) return false;
+    final expiry = DateTime.fromMillisecondsSinceEpoch(expiryMs);
+    return !_now.isBefore(expiry.subtract(_refreshLead));
+  }
+
+  /// Apakah sinyal selesai dari engine ini prematur: durasi diketahui,
+  /// posisi masih jauh dari akhir, DAN token sudah waktunya di-refresh.
+  /// Kombinasi itu menandakan token CDN mati di tengah film dan libmpv
+  /// mengira video selesai. Tanpa info expiry (mis. file lokal / klip
+  /// pendek yang memang selesai), sinyal selesai dipercaya apa adanya.
+  bool _isPrematureCompletion() {
+    if (_currentDuration <= Duration.zero) return false;
+    if (_nearEnd()) return false;
+    return _tokenRefreshDue();
+  }
+
+  /// Cek berkala (dipanggil timer watchdog, tiap event posisi, dan
+  /// saat resume): refresh token secara proaktif bila hampir habis,
+  /// atau refresh bila posisi macet saat sedang memutar.
+  ///
+  /// Tidak melakukan apa-apa bila belum ada sumber, tidak sedang
+  /// memutar, atau sudah dekat akhir. Dijalankan lewat jam
+  /// [playbackClockProvider] sehingga tes bisa menggerakkannya.
+  @visibleForTesting
+  void checkTokenAndStall() {
+    final source = _currentSource;
+    if (source == null || _refreshInFlight) return;
+    if (!state.isPlaying) return;
+
+    // 1. Proaktif: token hampir habis (di dalam [_refreshLead]).
+    final expiryMs = _currentTokenExpiryMs;
+    if (expiryMs != null && !_nearEnd() && _tokenRefreshDue()) {
+      unawaited(_refreshProactively(source));
+      return;
+    }
+
+    // 2. Macet: posisi tidak maju saat sedang memutar.
+    if (_hasPositionAdvanced &&
+        _lastPositionAdvanceAt != null &&
+        _currentDuration > Duration.zero &&
+        !_nearEnd() &&
+        _now.difference(_lastPositionAdvanceAt!) >= _stallThreshold) {
+      unawaited(_refreshWithFeedback(source));
+    }
   }
 
   Future<void> _cancelSubscriptions() async {
@@ -434,7 +589,7 @@ class PlaybackService extends Notifier<PlaybackState> {
     _lastSavedPosition = Duration.zero;
     _lastSavedAt = null;
     _completedMarked = false;
-    _didRefresh = false;
+    _resetRefreshTracking();
     _engineVideoTracks = const [];
     _activeEngineVideoTrack = null;
     _userPickedVideoTrack = false;
@@ -478,15 +633,18 @@ class PlaybackService extends Notifier<PlaybackState> {
 
   /// Coba lagi memutar sumber saat ini dari posisi terakhir.
   ///
-  /// Dipakai tombol "Coba lagi" di layar pemutar. Mengizinkan satu kali
-  /// refresh token lagi (sesi coba-ulang yang baru).
+  /// Dipakai tombol "Coba lagi" di layar pemutar. Memutar ulang lewat
+  /// [play] sehingga pelacakan refresh token dimulai dari awal lagi.
   Future<void> retry() async {
     final current = _currentSource;
     if (current == null) return;
     await play(source: _copySource(current, resumePosition: _currentPosition));
   }
 
-  /// Buka satu sumber di engine; refresh token sekali bila kedaluwarsa.
+  /// Buka satu sumber di engine; refresh token bila kedaluwarsa saat dibuka.
+  ///
+  /// Bila dibuka ulang dengan token segar berhasil, pemutaran lanjut dari
+  /// posisi resume sumber (diatur pemanggil lewat [PlaybackSource]).
   Future<void> _openSource(PlaybackSource source) async {
     final engine = _engine;
     if (engine == null) {
@@ -499,16 +657,14 @@ class PlaybackService extends Notifier<PlaybackState> {
     try {
       await engine.open(media);
     } catch (e) {
-      if (_looksExpired(e) && !_didRefresh) {
-        _didRefresh = true;
-        final refreshed = await _refreshSource(source);
-        _currentSource = refreshed;
-        state = state.copyWith(source: refreshed);
-        await _openSource(refreshed);
-        return;
+      if (_looksExpired(e)) {
+        final outcome = await _attemptRefresh(source);
+        if (outcome == _RefreshOutcome.refreshed) return;
       }
       throw _wrapOpenError(e, source);
     }
+    _lastPositionAdvanceAt = _now;
+    _hasPositionAdvanced = false;
     if (source.resumePosition > Duration.zero) {
       try {
         await engine.seek(source.resumePosition);
@@ -525,7 +681,105 @@ class PlaybackService extends Notifier<PlaybackState> {
       isPlaying: true,
       subtitlesEnabled: subtitleOk && source.selectedSubtitle != null,
       selectedSubtitle: subtitleOk ? source.selectedSubtitle : null,
+      // Buka ulang (mis. setelah refresh token) membersihkan error lama.
+      error: null,
     );
+  }
+
+  /// Coba refresh token sekali (lewat [_refreshSource]) lalu buka ulang
+  /// sumber segar di posisi saat ini.
+  ///
+  /// Dijaga [_minRefreshGap] antar percobaan dan berhenti setelah
+  /// [_maxConsecutiveRefreshFailures] kegagalan berturut-turut untuk
+  /// expiry yang sama — supaya tidak terjadi badai refresh bila server
+  /// terus mengembalikan token yang sama/kedaluwarsa. Token baru harus
+  /// lebih segar dari token lama (bila keduanya diketahui); bila tidak,
+  /// percobaan dihitung gagal.
+  Future<_RefreshOutcome> _attemptRefresh(PlaybackSource source) async {
+    final oldExpiryMs = _currentTokenExpiryMs;
+    if (_refreshInFlight) return _RefreshOutcome.inFlight;
+    if (_lastRefreshAttemptAt != null &&
+        _now.difference(_lastRefreshAttemptAt!) < _minRefreshGap) {
+      return _RefreshOutcome.tooSoon;
+    }
+    if (_consecutiveRefreshFailures >= _maxConsecutiveRefreshFailures &&
+        oldExpiryMs != null &&
+        oldExpiryMs == _failedRefreshExpiryMs) {
+      return _RefreshOutcome.exhausted;
+    }
+    _refreshInFlight = true;
+    _lastRefreshAttemptAt = _now;
+    try {
+      final refreshed = await _refreshSource(source);
+      final newExpiryMs = refreshed.activeRelease?.expiresAt;
+      final improved = newExpiryMs == null ||
+          oldExpiryMs == null ||
+          newExpiryMs > oldExpiryMs;
+      if (!improved) {
+        _noteRefreshFailure(oldExpiryMs);
+        return _RefreshOutcome.failed;
+      }
+      _consecutiveRefreshFailures = 0;
+      _failedRefreshExpiryMs = null;
+      _expiredNotified = false;
+      _currentSource = refreshed;
+      state = state.copyWith(source: refreshed);
+      await _openSource(refreshed);
+      return _RefreshOutcome.refreshed;
+    } catch (_) {
+      _noteRefreshFailure(oldExpiryMs);
+      return _RefreshOutcome.failed;
+    } finally {
+      _refreshInFlight = false;
+    }
+  }
+
+  void _noteRefreshFailure(int? expiryMs) {
+    if (expiryMs != null && expiryMs == _failedRefreshExpiryMs) {
+      _consecutiveRefreshFailures++;
+    } else {
+      _failedRefreshExpiryMs = expiryMs;
+      _consecutiveRefreshFailures = 1;
+    }
+  }
+
+  /// Refresh token proaktif (token hampir habis, video masih berjalan):
+  /// coba diam-diam; bila gagal, jangan beri tahu pengguna dulu — token
+  /// lama masih berlaku dan watchdog akan mencoba lagi.
+  Future<void> _refreshProactively(PlaybackSource source) async {
+    await _attemptRefresh(source);
+  }
+
+  /// Refresh token karena video macet / error / selesai prematur: bila
+  /// gagal, tampilkan pesan kedaluwarsa (sekali per sumber). Bila
+  /// percobaan terlalu cepat setelah refresh sebelumnya
+  /// ([_RefreshOutcome.tooSoon]), diam saja kecuali [surfaceWhenTooSoon]
+  /// (error eksplisit 403 dari engine sesaat setelah refresh berarti
+  /// token baru pun bermasalah, jadi pengguna perlu tahu).
+  Future<void> _refreshWithFeedback(
+    PlaybackSource source, {
+    bool surfaceWhenTooSoon = false,
+  }) async {
+    final outcome = await _attemptRefresh(source);
+    switch (outcome) {
+      case _RefreshOutcome.refreshed:
+      case _RefreshOutcome.inFlight:
+        return;
+      case _RefreshOutcome.tooSoon:
+        if (!surfaceWhenTooSoon) return;
+      case _RefreshOutcome.exhausted:
+      case _RefreshOutcome.failed:
+        break;
+    }
+    _showExpiredError();
+  }
+
+  /// Tampilkan pesan kedaluwarsa di state + toast (sekali per sumber).
+  void _showExpiredError() {
+    if (_expiredNotified) return;
+    _expiredNotified = true;
+    state = state.copyWith(isLoading: false, error: _expiredMessage);
+    _showErrorToast('Tidak bisa memutar', _expiredMessage);
   }
 
   /// Ambil stream segar (token CDN baru) lalu resolve ulang sumber putar.
@@ -656,6 +910,10 @@ class PlaybackService extends Notifier<PlaybackState> {
       return;
     }
     state = state.copyWith(isPlaying: true, error: null);
+    _lastPositionAdvanceAt = _now;
+    // Token bisa saja habis selama dijeda — cek segera, jangan tunggu
+    // watchdog berikutnya.
+    checkTokenAndStall();
   }
 
   /// Lompat ke [position] (dibatasi 0..durasi) + simpan posisi tonton.
@@ -670,6 +928,7 @@ class PlaybackService extends Notifier<PlaybackState> {
       await _engine?.seek(target);
     } catch (_) {}
     _currentPosition = target;
+    _lastPositionAdvanceAt = _now;
     state = state.copyWith(position: target);
     await _saveProgress(force: true);
   }
@@ -854,7 +1113,7 @@ class PlaybackService extends Notifier<PlaybackState> {
       activeRelease: targetRelease,
     );
 
-    _didRefresh = false;
+    _resetRefreshTracking();
     _userPickedVideoTrack = false;
     _engineVideoTracks = const [];
     _activeEngineVideoTrack = null;
@@ -910,6 +1169,8 @@ class PlaybackService extends Notifier<PlaybackState> {
   /// Hentikan player + simpan posisi terakhir. Dipanggil saat provider
   /// di-dispose (mis. aplikasi ditutup).
   Future<void> dispose() async {
+    _watchdog?.cancel();
+    _watchdog = null;
     await _saveProgress(force: true);
     await _cancelSubscriptions();
     try {
@@ -973,11 +1234,18 @@ class PlaybackService extends Notifier<PlaybackState> {
 
   void _onPosition(Duration position) {
     final value = position.isNegative ? Duration.zero : position;
+    if (value > _currentPosition) {
+      _lastPositionAdvanceAt = _now;
+      _hasPositionAdvanced = true;
+    }
     _currentPosition = value;
     if (state.position != value) {
       state = state.copyWith(position: value);
     }
     unawaited(_saveProgress());
+    // Tiap event posisi adalah kesempatan cek token (murah: hanya
+    // perbandingan jam) — refresh proaktif jadi tepat waktu.
+    checkTokenAndStall();
   }
 
   void _onDuration(Duration duration) {
@@ -1242,22 +1510,42 @@ class PlaybackService extends Notifier<PlaybackState> {
   }
 
   /// Player mencapai akhir (EOF): simpan posisi + tandai selesai.
+  ///
+  /// Bila selesai prematur (posisi masih jauh dari akhir) kemungkinan
+  /// token CDN mati di tengah film dan libmpv mengira video selesai —
+  /// coba refresh token dan lanjut di posisi yang sama, jangan tandai
+  /// selesai. Bila refresh tidak bisa dilakukan lagi, tampilkan pesan
+  /// kedaluwarsa (tanpa menandai selesai).
   Future<void> _onCompleted(bool completed) async {
     if (!completed) return;
+    final source = _currentSource;
+    if (source != null && _isPrematureCompletion()) {
+      await _saveProgress(force: true);
+      final outcome = await _attemptRefresh(source);
+      if (outcome == _RefreshOutcome.refreshed ||
+          outcome == _RefreshOutcome.inFlight) {
+        return;
+      }
+      state = state.copyWith(isPlaying: false, isLoading: false);
+      _showExpiredError();
+      return;
+    }
     state = state.copyWith(isPlaying: false);
     await _saveProgress(force: true);
     await _markCompleted();
   }
 
-  /// Error dari player: token kedaluwarsa -> refresh sekali; selain itu
-  /// tampilkan pesan ramah di state + toast.
+  /// Error dari player: token kedaluwarsa -> refresh (berulang, dijaga
+  /// jeda minimum + batas kegagalan); selain itu tampilkan pesan ramah
+  /// di state + toast.
   void _onError(String message) {
     if (message.isEmpty) return;
     final source = _currentSource;
     if (source == null) return;
-    if (_looksExpired(message) && !_didRefresh) {
-      _didRefresh = true;
-      unawaited(_refreshAndReplay(source));
+    if (_looksExpired(message)) {
+      unawaited(
+        _refreshWithFeedback(source, surfaceWhenTooSoon: true),
+      );
       return;
     }
     const userMessage =
@@ -1268,23 +1556,6 @@ class PlaybackService extends Notifier<PlaybackState> {
       isLoading: false,
     );
     _showErrorToast('Video gagal diputar', 'Periksa koneksi lalu coba lagi.');
-  }
-
-  /// Refresh stream lalu putar ulang dari posisi terakhir (jalur error
-  /// async — tidak bisa melempar ke pemanggil, jadi error masuk state).
-  Future<void> _refreshAndReplay(PlaybackSource source) async {
-    try {
-      final refreshed = await _refreshSource(source);
-      _currentSource = refreshed;
-      state = state.copyWith(source: refreshed);
-      await _openSource(refreshed);
-    } on ProviderException catch (e) {
-      state = state.copyWith(isLoading: false, error: e.userMessage);
-      _showErrorToast('Tidak bisa memutar', e.userMessage);
-    } catch (_) {
-      state = state.copyWith(isLoading: false, error: _expiredMessage);
-      _showErrorToast('Tidak bisa memutar', _expiredMessage);
-    }
   }
 
   /// Simpan posisi tonton ke riwayat.
