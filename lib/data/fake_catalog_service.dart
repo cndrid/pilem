@@ -451,6 +451,7 @@ class FakeCatalogService implements CatalogService {
       title: title,
       seasonNumber: release.seasonNumber,
       episodeNumber: release.episodeNumber,
+      activeRelease: release,
     );
   }
 }
