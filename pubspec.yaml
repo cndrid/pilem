@@ -30,6 +30,10 @@ dependencies:
   sqlite3_flutter_libs: ^0.5.0
   # HTTP provider
   dio: ^5.9.0
+  # Parse HTML provider scraping (IDLIX/dooplay)
+  html: ^0.15.5
+  # AES-256-CBC + MD5 untuk dekripsi embed_url IDLIX (CryptoJS/OpenSSL)
+  pointycastle: ^4.0.0
   # Pemutar internal (media_kit / libmpv)
   media_kit: ^1.2.0
   media_kit_video: ^1.3.0
