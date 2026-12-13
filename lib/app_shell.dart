@@ -90,6 +90,7 @@ String providerDisplayName(String providerKey) {
   return switch (providerKey) {
     'moviebox' => 'MovieBox',
     '4khdhub' => '4KHDHub',
+    'idlix' => 'IDLIX',
     'dramachi' => 'Dramachi',
     'bdix_circleftp' => 'CircleFTP',
     'bdix_dhakaflix' => 'DhakaFlix',
