@@ -152,7 +152,7 @@ class AppDatabase extends _$AppDatabase {
   }
 
   @override
-  int get schemaVersion => 1;
+  int get schemaVersion => 2;
 
   @override
   MigrationStrategy get migration {
@@ -161,6 +161,23 @@ class AppDatabase extends _$AppDatabase {
         await m.createAll();
         await customStatement(_createContinueWatchingViewSql);
         await _seedDefaults();
+      },
+      onUpgrade: (Migrator m, int from, int to) async {
+        if (from < 2) {
+          // v2: provider IDLIX (film Indonesia, tanpa server). Geser
+          // urutan provider M1 agar IDLIX tampil setelah 4KHDHub.
+          final now = DateTime.now().millisecondsSinceEpoch;
+          await customStatement(
+            'UPDATE providers SET sort_order = sort_order + 1 '
+            'WHERE sort_order >= 2',
+          );
+          await customStatement(
+            'INSERT OR IGNORE INTO providers '
+            '(provider_key, display_name, enabled, sort_order, '
+            'created_at, updated_at) VALUES (?, ?, 1, 2, ?, ?)',
+            ['idlix', 'IDLIX', now, now],
+          );
+        }
       },
       beforeOpen: (details) async {
         // WAJIB (schema.sql): agar ON DELETE CASCADE / SET NULL berlaku.
@@ -190,10 +207,18 @@ class AppDatabase extends _$AppDatabase {
           updatedAt: now,
         ),
         ProvidersCompanion.insert(
+          providerKey: 'idlix',
+          displayName: 'IDLIX',
+          enabled: const Value(true),
+          sortOrder: const Value(2),
+          createdAt: now,
+          updatedAt: now,
+        ),
+        ProvidersCompanion.insert(
           providerKey: 'dramachi',
           displayName: 'Dramachi',
           enabled: const Value(false),
-          sortOrder: const Value(2),
+          sortOrder: const Value(3),
           createdAt: now,
           updatedAt: now,
         ),
@@ -201,7 +226,7 @@ class AppDatabase extends _$AppDatabase {
           providerKey: 'bdix_circleftp',
           displayName: 'CircleFTP (BDIX)',
           enabled: const Value(false),
-          sortOrder: const Value(3),
+          sortOrder: const Value(4),
           createdAt: now,
           updatedAt: now,
         ),
@@ -209,7 +234,7 @@ class AppDatabase extends _$AppDatabase {
           providerKey: 'bdix_dhakaflix',
           displayName: 'DhakaFlix (BDIX)',
           enabled: const Value(false),
-          sortOrder: const Value(4),
+          sortOrder: const Value(5),
           createdAt: now,
           updatedAt: now,
         ),
@@ -217,7 +242,7 @@ class AppDatabase extends _$AppDatabase {
           providerKey: 'addons',
           displayName: 'Addon Stremio',
           enabled: const Value(false),
-          sortOrder: const Value(5),
+          sortOrder: const Value(6),
           createdAt: now,
           updatedAt: now,
         ),
