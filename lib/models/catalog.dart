@@ -216,8 +216,6 @@ class Release {
     this.episodeNumber,
     this.resourceId,
     this.expiresAt,
-    this.durationSeconds,
-    this.isPreview = false,
     this.mirrors = const [],
   });
 
@@ -244,17 +242,6 @@ class Release {
 
   /// Kapan token CDN rilis ini kedaluwarsa (epoch ms), bila diketahui.
   final int? expiresAt;
-
-  /// Durasi stream rilis ini (detik), bila diketahui dari respons
-  /// provider. Dipakai untuk mengenali pratinjau: stream yang durasinya
-  /// jauh lebih pendek dari durasi judul adalah pratinjau, bukan film utuh.
-  final int? durationSeconds;
-
-  /// true bila rilis ini adalah pratinjau (mis. stream resmi MovieBox
-  /// 15 menit untuk non-VIP), bukan film/episode utuh. Rilis pratinjau
-  /// diurutkan di belakang rilis utuh supaya pemutaran default memakai
-  /// mirror full.
-  final bool isPreview;
 
   final List<Mirror> mirrors;
 }
