@@ -238,7 +238,11 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   /// Ganti provider aktif lalu cari ulang (tombol "Coba provider lain").
   void _tryOtherProvider() {
     final current = ref.read(activeProviderProvider);
-    final next = current == 'moviebox' ? '4khdhub' : 'moviebox';
+    final next = switch (current) {
+      'moviebox' => '4khdhub',
+      '4khdhub' => 'idlix',
+      _ => 'moviebox',
+    };
     ref.read(activeProviderProvider.notifier).set(next);
     ref
         .read(toastProvider.notifier)

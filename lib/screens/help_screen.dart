@@ -46,7 +46,7 @@ class HelpScreen extends StatelessWidget {
                 body:
                     'Ketik judul film, serial, atau anime di kolom pencarian '
                     'di atas, lalu tekan Enter. Hasil diambil dari provider '
-                    'yang aktif (MovieBox, cadangan 4KHDHub).',
+                    'yang aktif (MovieBox, cadangan 4KHDHub dan IDLIX).',
               ),
               _HelpStep(
                 number: '2',

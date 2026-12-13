@@ -290,9 +290,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
     Navigator.of(dialogContext).pop(path);
   }
 
-  /// Provider M1 (Dramachi, BDIX, Addons): belum tersedia di M0.
+  /// Provider M1 (Dramachi, BDIX, Addons): belum tersedia.
+  /// MovieBox, 4KHDHub, dan IDLIX adalah provider aktif.
   static bool _isM1Provider(String providerKey) {
-    return providerKey != 'moviebox' && providerKey != '4khdhub';
+    return providerKey != 'moviebox' &&
+        providerKey != '4khdhub' &&
+        providerKey != 'idlix';
   }
 
   Future<void> _setProviderEnabled(ProviderRow row, bool enabled) async {
@@ -679,9 +682,9 @@ class _GeneralTab extends StatelessWidget {
 
 /// Tab Sumber Konten (S24): daftar provider dengan switch aktif/nonaktif.
 ///
-/// Provider M0 (MovieBox, 4KHDHub) bisa diaktifkan/dimatikan. Provider M1
-/// (Dramachi, BDIX, Addons) tampil nonaktif dengan label "M1" dan switch
-/// yang tidak bisa diubah.
+/// Provider aktif (MovieBox, 4KHDHub, IDLIX) bisa diaktifkan/dimatikan.
+/// Provider M1 (Dramachi, BDIX, Addons) tampil nonaktif dengan label "M1"
+/// dan switch yang tidak bisa diubah.
 class _ProvidersTab extends StatelessWidget {
   const _ProvidersTab({
     required this.providers,
@@ -816,6 +819,7 @@ class _ProvidersTab extends StatelessWidget {
     return switch (providerKey) {
       'moviebox' => 'Katalog utama, subtitle lengkap.',
       '4khdhub' => 'Cadangan, rilis bitrate tinggi.',
+      'idlix' => 'Film Indonesia, subtitle Indonesia.',
       'dramachi' => 'Drama Asia.',
       'bdix_circleftp' => 'Mirror lokal BDIX.',
       'bdix_dhakaflix' => 'Mirror lokal BDIX.',
