@@ -1,10 +1,10 @@
-/// Layanan katalog nyata Pilem M0 — [RealCatalogService].
+/// Layanan katalog nyata Pilem — [RealCatalogService].
 ///
 /// Menjalankan pencarian/detail/stream PARALEL ke provider aktif
-/// (MovieBox utama + 4KHDHub cadangan), hasil pertama yang valid dipakai,
-/// yang gagal dicatat di `providers.last_error` dan dilempar sebagai
-/// [ProviderException] berbahasa Indonesia yang ramah. Hasil cadangan
-/// tampil dengan lencana providernya (field `provider` di model).
+/// (MovieBox utama + 4KHDHub + IDLIX cadangan), hasil pertama yang valid
+/// dipakai, yang gagal dicatat di `providers.last_error` dan dilempar
+/// sebagai [ProviderException] berbahasa Indonesia yang ramah. Hasil
+/// cadangan tampil dengan lencana providernya (field `provider` di model).
 ///
 /// Cache lewat [CacheRepository]: search 24 jam, details 12 jam,
 /// streams dinamis 1 mnt–2 jam mengikuti `expiresAt` token, captions
@@ -33,6 +33,7 @@ import '../data/app_database.dart';
 import '../data/repositories.dart';
 import '../models/catalog.dart';
 import 'fourkhdhub_client.dart';
+import 'idlix_client.dart';
 import 'moviebox_client.dart';
 import 'provider_helpers.dart';
 import 'tmdb_client.dart';
@@ -183,8 +184,6 @@ Map<String, dynamic> releaseToJson(Release r) => {
   'episodeNumber': r.episodeNumber,
   'resourceId': r.resourceId,
   'expiresAt': r.expiresAt,
-  'durationSeconds': r.durationSeconds,
-  'isPreview': r.isPreview,
   'mirrors': r.mirrors
       .map(
         (m) => {
@@ -232,8 +231,6 @@ Release releaseFromJson(Map<String, dynamic> json) {
     episodeNumber: (json['episodeNumber'] as num?)?.toInt(),
     resourceId: json['resourceId'] as String?,
     expiresAt: (json['expiresAt'] as num?)?.toInt(),
-    durationSeconds: (json['durationSeconds'] as num?)?.toInt(),
-    isPreview: json['isPreview'] as bool? ?? false,
     mirrors: mirrors,
   );
 }
@@ -261,18 +258,21 @@ class RealCatalogService implements CatalogService {
   RealCatalogService({
     required MovieBoxClient movieBox,
     required FourKHdHubClient fourkHub,
+    required IdlixClient idlix,
     required TmdbClient tmdb,
     required CacheRepository cache,
     required AppDatabase db,
     this.providerTimeout = const Duration(seconds: 25),
   }) : _movieBox = movieBox,
        _fourkHub = fourkHub,
+       _idlix = idlix,
        _tmdb = tmdb,
        _cache = cache,
        _db = db;
 
   final MovieBoxClient _movieBox;
   final FourKHdHubClient _fourkHub;
+  final IdlixClient _idlix;
   final TmdbClient _tmdb;
   final CacheRepository _cache;
   final AppDatabase _db;
@@ -347,13 +347,15 @@ class RealCatalogService implements CatalogService {
       final active = rows
           .where((r) => r.enabled)
           .map((r) => r.providerKey)
-          .where((k) => k == 'moviebox' || k == '4khdhub')
+          .where(
+            (k) => k == 'moviebox' || k == '4khdhub' || k == idlixProviderKey,
+          )
           .toList();
       if (active.isNotEmpty) return active;
     } catch (_) {
       // Fallback di bawah.
     }
-    return const ['moviebox', '4khdhub'];
+    return const ['moviebox', '4khdhub', idlixProviderKey];
   }
 
   Future<void> _recordError(String key, String message) async {
@@ -389,8 +391,8 @@ class RealCatalogService implements CatalogService {
       throw const ProviderException(
         providerKey: 'moviebox',
         userMessage:
-            'Tidak ada provider aktif. Aktifkan MovieBox atau 4KHDHub '
-            'di Pengaturan.',
+            'Tidak ada provider aktif. Aktifkan MovieBox, 4KHDHub, '
+            'atau IDLIX di Pengaturan.',
       );
     }
 
@@ -408,6 +410,10 @@ class RealCatalogService implements CatalogService {
           final List<Title> titles;
           if (key == 'moviebox') {
             titles = await _movieBox
+                .search(trimmed, page: page)
+                .timeout(providerTimeout);
+          } else if (key == idlixProviderKey) {
+            titles = await _idlix
                 .search(trimmed, page: page)
                 .timeout(providerTimeout);
           } else {
@@ -544,6 +550,8 @@ class RealCatalogService implements CatalogService {
             .timeout(providerTimeout);
       } else if (provider == '4khdhub') {
         details = await _fourkHub.details(subjectId).timeout(providerTimeout);
+      } else if (provider == idlixProviderKey) {
+        details = await _idlix.details(subjectId).timeout(providerTimeout);
       } else {
         throw ProviderException.notFound(provider);
       }
@@ -639,6 +647,10 @@ class RealCatalogService implements CatalogService {
         releases = await _fourkHub
             .releases(subjectId, season: se, episode: ep)
             .timeout(providerTimeout);
+      } else if (provider == idlixProviderKey) {
+        releases = await _idlix
+            .streams(subjectId, season: se, episode: ep)
+            .timeout(providerTimeout);
       } else {
         throw ProviderException.notFound(provider);
       }
@@ -684,6 +696,31 @@ class RealCatalogService implements CatalogService {
     if (provider == '4khdhub') {
       // 4KHDHub: tidak ada sumber subtitle yang ditemukan di target.
       return const [];
+    }
+    if (provider == idlixProviderKey) {
+      // IDLIX: subtitle .vtt datang bersama alur getVideo stream.
+      final cacheKey = '$provider|$subjectId|$resourceId';
+      final cachedRaw = await _readCache('captions', cacheKey);
+      if (cachedRaw != null) {
+        final cached = _decodeList(cachedRaw, subtitleFromJson);
+        if (cached != null) return cached;
+      }
+      try {
+        final tracks = await _idlix
+            .subtitles(subjectId)
+            .timeout(providerTimeout);
+        await _writeCache(
+          'captions',
+          cacheKey,
+          jsonEncode(tracks.map(subtitleToJson).toList()),
+          const Duration(hours: 24),
+        );
+        return tracks;
+      } on ProviderException catch (e) {
+        await _recordError(provider, e.userMessage);
+        // Subtitle gagal — pemutaran tetap jalan tanpa subtitle.
+        return const [];
+      }
     }
     if (provider != 'moviebox') {
       throw ProviderException.notFound(provider);
@@ -765,6 +802,34 @@ class RealCatalogService implements CatalogService {
         selectedSubtitle: subtitle,
         maxHeight: null, // 4KHDHub: tanpa DASH.
         isDash: false,
+        title: title,
+        seasonNumber: release.seasonNumber,
+        episodeNumber: release.episodeNumber,
+        activeRelease: release,
+      );
+    }
+
+    // IDLIX: mirror pertama sudah URL playlist HLS langsung
+    // (master adaptif atau varian resolusi tetap).
+    if (release.provider == idlixProviderKey) {
+      final mirror = release.mirrors.isEmpty
+          ? null
+          : release.mirrors.first;
+      if (mirror == null || mirror.resolverUrl.isEmpty) {
+        throw const ProviderException(
+          providerKey: idlixProviderKey,
+          userMessage: 'Rilis ini tidak punya mirror yang bisa diputar.',
+        );
+      }
+      return PlaybackSource(
+        url: mirror.resolverUrl,
+        headers: mirror.headers,
+        subtitles: subtitle == null ? const [] : [subtitle],
+        selectedSubtitle: subtitle,
+        // HLS: kualitas diatur playlist (master adaptif / varian tetap),
+        // bukan batas tinggi DASH.
+        maxHeight: null,
+        isDash: true,
         title: title,
         seasonNumber: release.seasonNumber,
         episodeNumber: release.episodeNumber,
@@ -1072,7 +1137,7 @@ List<int> _hmacKeyFromEnvironment() {
   }
 }
 
-/// Provider layanan katalog nyata (MovieBox + 4KHDHub + TMDB).
+/// Provider layanan katalog nyata (MovieBox + 4KHDHub + IDLIX + TMDB).
 ///
 /// Dipakai sebagai override `catalogServiceProvider` di `main.dart`
 /// (langkah integrasi M0). Bukan default provider itu sendiri, supaya
@@ -1127,6 +1192,16 @@ final realCatalogServiceProvider = Provider<RealCatalogService>((ref) {
     ),
   );
 
+  final idlix = IdlixClient(
+    dio: Dio(
+      BaseOptions(
+        connectTimeout: const Duration(seconds: 5),
+        receiveTimeout: const Duration(seconds: 20),
+        maxRedirects: 5,
+      ),
+    ),
+  );
+
   final tmdb = TmdbClient(
     apiKeyProvider: () => settings.getString('tmdb_api_key'),
   );
@@ -1134,6 +1209,7 @@ final realCatalogServiceProvider = Provider<RealCatalogService>((ref) {
   return RealCatalogService(
     movieBox: movieBox,
     fourkHub: fourkHub,
+    idlix: idlix,
     tmdb: tmdb,
     cache: cache,
     db: db,

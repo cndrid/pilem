@@ -364,7 +364,8 @@ class DownloadService {
       throw ProviderException(
         providerKey: release.provider,
         userMessage:
-            'Unduhan DASH belum didukung di M0, silakan putar saja.',
+            'Unduhan stream adaptif (DASH/HLS) belum didukung, '
+            'silakan putar saja.',
       );
     }
     final mirrors = _orderedMirrors(release);
