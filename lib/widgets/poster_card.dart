@@ -99,6 +99,8 @@ Map<String, String> pilemImageHeaders(String? url, {String? provider}) {
   final lower = (url ?? '').toLowerCase();
   if (provider == '4khdhub' || lower.contains('4khdhub')) {
     headers['Referer'] = 'https://4khdhub.one/';
+  } else if (provider == 'idlix' || lower.contains('idlixku')) {
+    headers['Referer'] = 'https://tv10.idlixku.com/';
   } else if (provider == 'moviebox' ||
       lower.contains('aoneroom') ||
       lower.contains('inmoviebox') ||
