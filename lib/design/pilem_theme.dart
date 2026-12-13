@@ -1,0 +1,280 @@
+import 'package:material_ui/material_ui.dart';
+
+/// Tema tunggal `pilem` — satu-satunya sumber warna aplikasi.
+///
+/// Palet resmi Pilem (sesuai preview desain): latar hampir hitam kehijauan
+/// (`#0A0F0D`), panel `#1E2629`, raised `#283237`, border `#333F45`, aksen hijau
+/// zamrud `#19C57D`, bintang emas `#F5C518`, dan bahaya oranye `#F97316`.
+abstract final class PilemColors {
+  static const Color bg = Color(0xFF0A0F0D);
+  static const Color surface = Color(0xFF1E2629);
+  static const Color surfaceRaised = Color(0xFF283237);
+  static const Color border = Color(0xFF333F45);
+  static const Color borderInput = Color(0xFF333F45);
+  static const Color text = Color(0xFFFFFFFF);
+  static const Color textMuted = Color(0xFF9A9A9A);
+  static const Color textMuted2 = Color(0xFFB3B3B3);
+  static const Color accent = Color(0xFF19C57D);
+  static const Color accentHover = Color(0xFF2BD98F);
+  static const Color accentDark = Color(0xFF0E9E63);
+  static const Color accentSoft = Color(0x2919C57D);
+  static const Color onAccent = Color(0xFFFFFFFF);
+  static const Color danger = Color(0xFFF97316);
+  static const Color success = Color(0xFF10B981);
+  static const Color warning = Color(0xFFF5C518);
+
+  /// Radius dari tokens.json: sm 4, md 8, lg 12.
+  static const double radiusSm = 4;
+  static const double radiusMd = 8;
+  static const double radiusLg = 12;
+}
+
+/// Lebar maksimum konten utama (`double.infinity` agar konten mengisi penuh
+/// lebar jendela saat aplikasi dimaksimalkan ke layar penuh).
+const double pilemMaxContentWidth = double.infinity;
+
+/// Lebar sidebar lama (dipertahankan untuk kompatibilitas konstanta publik).
+const double pilemSidebarWidth = 240;
+
+/// Tinggi sticky top header.
+const double pilemHeaderHeight = 64;
+
+/// ThemeData gelap Pilem, selaras dengan preview desain resmi.
+final ThemeData pilemTheme = ThemeData(
+  brightness: Brightness.dark,
+  scaffoldBackgroundColor: PilemColors.bg,
+  colorScheme: const ColorScheme.dark(
+    primary: PilemColors.accent,
+    onPrimary: PilemColors.onAccent,
+    secondary: PilemColors.accentHover,
+    surface: PilemColors.surface,
+    onSurface: PilemColors.text,
+    error: PilemColors.danger,
+    onError: PilemColors.onAccent,
+  ),
+  primaryColor: PilemColors.accent,
+  focusColor: PilemColors.accent,
+  fontFamily: 'Inter',
+  textTheme: const TextTheme(
+    displayLarge: TextStyle(
+      fontSize: 40,
+      fontWeight: FontWeight.w900,
+      height: 44 / 40,
+      color: PilemColors.text,
+    ),
+    headlineLarge: TextStyle(
+      fontSize: 28,
+      fontWeight: FontWeight.w700,
+      height: 34 / 28,
+      color: PilemColors.text,
+    ),
+    titleLarge: TextStyle(
+      fontSize: 22,
+      fontWeight: FontWeight.w700,
+      height: 28 / 22,
+      color: PilemColors.text,
+    ),
+    bodyLarge: TextStyle(
+      fontSize: 16,
+      fontWeight: FontWeight.w400,
+      height: 24 / 16,
+      color: PilemColors.text,
+    ),
+    bodyMedium: TextStyle(
+      fontSize: 15,
+      fontWeight: FontWeight.w400,
+      height: 22 / 15,
+      color: PilemColors.text,
+    ),
+    bodySmall: TextStyle(
+      fontSize: 12,
+      fontWeight: FontWeight.w500,
+      height: 16 / 12,
+      color: PilemColors.textMuted,
+    ),
+    labelLarge: TextStyle(
+      fontSize: 15,
+      fontWeight: FontWeight.w600,
+      height: 20 / 15,
+      color: PilemColors.text,
+    ),
+  ),
+  appBarTheme: const AppBarTheme(
+    backgroundColor: PilemColors.bg,
+    foregroundColor: PilemColors.text,
+    elevation: 0,
+    scrolledUnderElevation: 0,
+  ),
+  cardTheme: CardThemeData(
+    color: PilemColors.surface,
+    elevation: 0,
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(PilemColors.radiusMd),
+      side: const BorderSide(color: PilemColors.border),
+    ),
+  ),
+  dividerTheme: const DividerThemeData(
+    color: PilemColors.border,
+    thickness: 1,
+    space: 1,
+  ),
+  inputDecorationTheme: InputDecorationTheme(
+    filled: true,
+    fillColor: PilemColors.surface,
+    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+    border: OutlineInputBorder(
+      borderRadius: BorderRadius.circular(PilemColors.radiusMd),
+      borderSide: const BorderSide(color: PilemColors.borderInput),
+    ),
+    enabledBorder: OutlineInputBorder(
+      borderRadius: BorderRadius.circular(PilemColors.radiusMd),
+      borderSide: const BorderSide(color: PilemColors.borderInput),
+    ),
+    focusedBorder: OutlineInputBorder(
+      borderRadius: BorderRadius.circular(PilemColors.radiusMd),
+      borderSide: const BorderSide(color: PilemColors.accent, width: 2),
+    ),
+    errorBorder: OutlineInputBorder(
+      borderRadius: BorderRadius.circular(PilemColors.radiusMd),
+      borderSide: const BorderSide(color: PilemColors.danger),
+    ),
+    hintStyle: const TextStyle(color: PilemColors.textMuted),
+    labelStyle: const TextStyle(color: PilemColors.textMuted),
+  ),
+  elevatedButtonTheme: ElevatedButtonThemeData(
+    style: ButtonStyle(
+      minimumSize: const WidgetStatePropertyAll(Size(0, 44)),
+      padding: const WidgetStatePropertyAll(
+        EdgeInsets.symmetric(horizontal: 16),
+      ),
+      backgroundColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.disabled)) {
+          return PilemColors.surface;
+        }
+        if (states.contains(WidgetState.hovered)) {
+          return PilemColors.accentHover;
+        }
+        return PilemColors.accent;
+      }),
+      foregroundColor: const WidgetStatePropertyAll(PilemColors.onAccent),
+      shape: WidgetStatePropertyAll(
+        RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(PilemColors.radiusMd),
+        ),
+      ),
+      textStyle: const WidgetStatePropertyAll(
+        TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+      ),
+    ),
+  ),
+  outlinedButtonTheme: OutlinedButtonThemeData(
+    style: ButtonStyle(
+      minimumSize: const WidgetStatePropertyAll(Size(0, 44)),
+      padding: const WidgetStatePropertyAll(
+        EdgeInsets.symmetric(horizontal: 16),
+      ),
+      backgroundColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.hovered)) {
+          return PilemColors.surface;
+        }
+        return PilemColors.surfaceRaised;
+      }),
+      foregroundColor: const WidgetStatePropertyAll(PilemColors.text),
+      side: const WidgetStatePropertyAll(BorderSide(color: PilemColors.border)),
+      shape: WidgetStatePropertyAll(
+        RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(PilemColors.radiusMd),
+        ),
+      ),
+      textStyle: const WidgetStatePropertyAll(
+        TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+      ),
+    ),
+  ),
+  textButtonTheme: TextButtonThemeData(
+    style: ButtonStyle(
+      minimumSize: const WidgetStatePropertyAll(Size(0, 44)),
+      foregroundColor: const WidgetStatePropertyAll(PilemColors.text),
+      shape: WidgetStatePropertyAll(
+        RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(PilemColors.radiusMd),
+        ),
+      ),
+      textStyle: const WidgetStatePropertyAll(
+        TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+      ),
+    ),
+  ),
+  dialogTheme: const DialogThemeData(
+    backgroundColor: PilemColors.bg,
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.all(Radius.circular(PilemColors.radiusLg)),
+      side: BorderSide(color: PilemColors.border),
+    ),
+    titleTextStyle: TextStyle(
+      fontSize: 20,
+      fontWeight: FontWeight.w600,
+      color: PilemColors.text,
+    ),
+    contentTextStyle: TextStyle(fontSize: 14, color: PilemColors.text),
+  ),
+  snackBarTheme: const SnackBarThemeData(
+    backgroundColor: PilemColors.surface,
+    contentTextStyle: TextStyle(color: PilemColors.text),
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.all(Radius.circular(PilemColors.radiusMd)),
+      side: BorderSide(color: PilemColors.border),
+    ),
+  ),
+  progressIndicatorTheme: const ProgressIndicatorThemeData(
+    color: PilemColors.accent,
+    linearTrackColor: PilemColors.surfaceRaised,
+    circularTrackColor: PilemColors.border,
+  ),
+  tabBarTheme: const TabBarThemeData(
+    labelColor: PilemColors.text,
+    unselectedLabelColor: PilemColors.textMuted,
+    indicatorColor: PilemColors.accent,
+    indicatorSize: TabBarIndicatorSize.label,
+    labelStyle: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+    unselectedLabelStyle: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+  ),
+  listTileTheme: const ListTileThemeData(
+    tileColor: PilemColors.bg,
+    textColor: PilemColors.text,
+    iconColor: PilemColors.text,
+  ),
+  switchTheme: SwitchThemeData(
+    thumbColor: const WidgetStatePropertyAll(PilemColors.onAccent),
+    trackColor: WidgetStateProperty.resolveWith((states) {
+      if (states.contains(WidgetState.selected)) {
+        return PilemColors.accent;
+      }
+      return PilemColors.borderInput;
+    }),
+  ),
+  checkboxTheme: CheckboxThemeData(
+    fillColor: WidgetStateProperty.resolveWith((states) {
+      if (states.contains(WidgetState.selected)) {
+        return PilemColors.accent;
+      }
+      return null;
+    }),
+    checkColor: const WidgetStatePropertyAll(PilemColors.onAccent),
+    side: const BorderSide(color: PilemColors.borderInput),
+  ),
+  scrollbarTheme: ScrollbarThemeData(
+    thumbColor: const WidgetStatePropertyAll(PilemColors.border),
+    trackColor: const WidgetStatePropertyAll(PilemColors.bg),
+    radius: const Radius.circular(PilemColors.radiusSm),
+    thickness: const WidgetStatePropertyAll(8),
+  ),
+  tooltipTheme: const TooltipThemeData(
+    decoration: BoxDecoration(
+      color: PilemColors.surfaceRaised,
+      borderRadius: BorderRadius.all(Radius.circular(PilemColors.radiusSm)),
+    ),
+    textStyle: TextStyle(color: PilemColors.text, fontSize: 12),
+  ),
+  useMaterial3: true,
+);
