@@ -137,16 +137,18 @@ void main() {
   });
 
   group('Seed onCreate', () {
-    test('6 provider dengan status aktif benar', () async {
+    test('7 provider dengan status aktif benar', () async {
       final rows = await (db.select(
         db.providers,
       )..orderBy([(t) => OrderingTerm.asc(t.sortOrder)])).get();
-      expect(rows.length, 6);
+      expect(rows.length, 7);
       expect(rows[0].providerKey, 'moviebox');
       expect(rows[0].enabled, isTrue);
       expect(rows[1].providerKey, '4khdhub');
       expect(rows[1].enabled, isTrue);
-      for (final row in rows.sublist(2)) {
+      expect(rows[2].providerKey, 'idlix');
+      expect(rows[2].enabled, isTrue);
+      for (final row in rows.sublist(3)) {
         expect(row.enabled, isFalse, reason: row.providerKey);
       }
     });
