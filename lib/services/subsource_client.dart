@@ -43,17 +43,180 @@ int _subtitleFormatRank(String name) {
   return 3;
 }
 
-bool _matchesEpisodeTag(String text, int? season, int? episode) {
-  if (season == null || episode == null || season <= 0 || episode <= 0) {
-    return false;
+/// Ambil nomor season eksplisit dari judul atau teks (mis. `"Season 4"`,
+/// `"4th Season"`, `"S04"`, `"S4"`). Mengembalikan null bila tidak ada.
+int? extractSeasonFromTitle(String text) {
+  final trimmed = text.trim();
+  if (trimmed.isEmpty) return null;
+  final direct = RegExp(
+    r'\b(?:season|musim)\s*0*(\d{1,2})\b',
+    caseSensitive: false,
+  ).firstMatch(trimmed);
+  if (direct != null) {
+    final v = int.tryParse(direct.group(1)!);
+    if (v != null && v > 0) return v;
   }
-  final s = season.toString();
-  final s2 = s.padLeft(2, '0');
-  final e = episode.toString();
-  final e2 = e.padLeft(2, '0');
+  final ordinal = RegExp(
+    r'\b(\d{1,2})(?:st|nd|rd|th)\s+season\b',
+    caseSensitive: false,
+  ).firstMatch(trimmed);
+  if (ordinal != null) {
+    final v = int.tryParse(ordinal.group(1)!);
+    if (v != null && v > 0) return v;
+  }
+  final short = RegExp(
+    r'(?:^|[\s._-])s0*(\d{1,2})(?=$|[\s._-]|e\d)',
+    caseSensitive: false,
+  ).firstMatch(trimmed);
+  if (short != null) {
+    final v = int.tryParse(short.group(1)!);
+    if (v != null && v > 0) return v;
+  }
+  return null;
+}
+
+String _stripSeasonFromQuery(String title) {
+  var q = cleanMovieboxTitle(title);
+  q = q
+      .replaceAll(
+        RegExp(r'\s*\b(?:season|musim)\s*\d{1,2}\b', caseSensitive: false),
+        '',
+      )
+      .replaceAll(
+        RegExp(r'\s*\b\d{1,2}(?:st|nd|rd|th)\s+season\b', caseSensitive: false),
+        '',
+      )
+      .replaceAll(RegExp(r'\s*\bs0*\d{1,2}\b$', caseSensitive: false), '')
+      .replaceAll(RegExp(r'\s*[-:]+\s*$'), '')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+  return q.isEmpty ? cleanMovieboxTitle(title) : q;
+}
+
+/// Evaluasi kecocokan teks rilis / nama file terhadap [season] & [episode].
+///
+/// Nilai kembalian (semakin kecil semakin cocok):
+/// - `0`: cocok episode persis (dengan season cocok atau tanpa konflik season)
+/// - `1`: season pack / rentang episode yang mencakup target
+/// - `2`: netral (tanpa penanda episode/season yang bertentangan)
+/// - `3`: konflik (episode berbeda pada season sama, atau season berbeda)
+int _episodeMatchRank(
+  String text, {
+  int? season,
+  int? episode,
+  bool isFullSeasonHint = false,
+}) {
   final lower = text.toLowerCase();
-  return RegExp('s0?$s2?e0?$e2\\b').hasMatch(lower) ||
-      RegExp('\\b${s}x0?$e2?\\b').hasMatch(lower);
+  final hasTargetSeason = season != null && season > 0;
+  final hasTargetEpisode = episode != null && episode > 0;
+
+  var foundExplicitSeasonMismatch = false;
+  var foundExplicitSeasonMatch = false;
+
+  void checkSeason(int s) {
+    if (!hasTargetSeason || s <= 0) return;
+    if (s == season) {
+      foundExplicitSeasonMatch = true;
+    } else {
+      foundExplicitSeasonMismatch = true;
+    }
+  }
+
+  // 1. Pola rentang episode: S03E01-10, S03E01-E12, E01-10
+  for (final m in RegExp(
+    r'(?:^|[^a-z0-9])(?:s0*(\d{1,2})[\s._-]*)?(?:e|ep\.?)[\s._-]*0*(\d{1,3})\s*[-~]\s*(?:e|ep\.?)?0*(\d{1,3})(?![0-9])',
+  ).allMatches(lower)) {
+    final s = m.group(1) != null ? int.tryParse(m.group(1)!) : null;
+    final start = int.tryParse(m.group(2)!);
+    final end = int.tryParse(m.group(3)!);
+    if (s != null) checkSeason(s);
+    if (hasTargetEpisode &&
+        start != null &&
+        end != null &&
+        episode >= start &&
+        episode <= end) {
+      if (!foundExplicitSeasonMismatch) return 1;
+    }
+  }
+
+  // 2. Pola lengkap S04E11, S4 - E11, S04.EP11, dan 4x11
+  var sawPairTag = false;
+  for (final m in RegExp(
+    r'(?:^|[^a-z0-9])s0*(\d{1,2})[\s._-]*(?:e|ep\.?)[\s._-]*0*(\d{1,3})(?![0-9])',
+  ).allMatches(lower)) {
+    sawPairTag = true;
+    final s = int.tryParse(m.group(1)!);
+    final e = int.tryParse(m.group(2)!);
+    if (s != null) checkSeason(s);
+    if (hasTargetEpisode && e == episode && (!hasTargetSeason || s == season)) {
+      return 0;
+    }
+  }
+  for (final m in RegExp(
+    r'(?:^|[^a-z0-9])(\d{1,2})x0*(\d{1,3})(?![0-9])',
+  ).allMatches(lower)) {
+    sawPairTag = true;
+    final s = int.tryParse(m.group(1)!);
+    final e = int.tryParse(m.group(2)!);
+    if (s != null) checkSeason(s);
+    if (hasTargetEpisode && e == episode && (!hasTargetSeason || s == season)) {
+      return 0;
+    }
+  }
+
+  // Deteksi tag season berdiri sendiri (Season 1, S01, 1st Season).
+  for (final m in RegExp(
+    r'(?:^|[^a-z0-9])(?:s0*(\d{1,2})(?=$|[^a-z0-9])|(?:season|musim)\s*0*(\d{1,2})\b|(\d{1,2})(?:st|nd|rd|th)\s+season\b)',
+  ).allMatches(lower)) {
+    final raw = m.group(1) ?? m.group(2) ?? m.group(3);
+    final s = raw == null ? null : int.tryParse(raw);
+    if (s != null) checkSeason(s);
+  }
+
+  if (foundExplicitSeasonMismatch && !foundExplicitSeasonMatch) {
+    return 3;
+  }
+
+  if (sawPairTag) {
+    // Terdapat tag SxEy eksplisit tetapi bukan episode yang dicari.
+    return 3;
+  }
+
+  // 3. Pola episode berdiri sendiri: episode 11, ep 11, e11, - 11, [11], 11.srt
+  final standaloneEpisodes = <int>[];
+  for (final m in RegExp(
+    r'(?:^|[^a-z0-9])(?:episodes?|eps?|e)[\s._-]*0*(\d{1,3})(?![0-9])',
+  ).allMatches(lower)) {
+    final e = int.tryParse(m.group(1)!);
+    if (e != null && e > 0) standaloneEpisodes.add(e);
+  }
+  for (final m in RegExp(
+    r'(?:\s-\s|\[|\b0*)(\d{1,3})(?=\]|\.(?:srt|vtt|ass|ssa|sub)\b|\s|$)',
+  ).allMatches(lower)) {
+    final raw = m.group(1)!;
+    final e = int.tryParse(raw);
+    if (e != null && e > 0 && e <= 500) {
+      // Hindari salah baca tahun (1900-2099) atau resolusi umum (360/480/720/1080).
+      if (e != 360 && e != 480 && e != 720 && e != 1080) {
+        standaloneEpisodes.add(e);
+      }
+    }
+  }
+  if (hasTargetEpisode && standaloneEpisodes.isNotEmpty) {
+    if (standaloneEpisodes.contains(episode)) {
+      return 0;
+    }
+    return 3;
+  }
+
+  if (isFullSeasonHint ||
+      lower.contains('complete') ||
+      lower.contains('full season') ||
+      foundExplicitSeasonMatch) {
+    return 1;
+  }
+
+  return 2;
 }
 
 class _ZipEntry {
@@ -141,11 +304,13 @@ class _ZipEntry {
   if (entries.isEmpty) return null;
 
   entries.sort((a, b) {
-    final epA = _matchesEpisodeTag(a.fileName, season, episode) ? 0 : 1;
-    final epB = _matchesEpisodeTag(b.fileName, season, episode) ? 0 : 1;
+    final epA = _episodeMatchRank(a.fileName, season: season, episode: episode);
+    final epB = _episodeMatchRank(b.fileName, season: season, episode: episode);
     if (epA != epB) return epA.compareTo(epB);
-    return _subtitleFormatRank(a.fileName)
+    final rankDiff = _subtitleFormatRank(a.fileName)
         .compareTo(_subtitleFormatRank(b.fileName));
+    if (rankDiff != 0) return rankDiff;
+    return a.fileName.toLowerCase().compareTo(b.fileName.toLowerCase());
   });
 
   for (final entry in entries) {
@@ -228,7 +393,10 @@ class SubSourceClient {
     final key = await _resolveApiKey();
     if (key == null) return const [];
 
-    final query = cleanMovieboxTitle(title);
+    final effectiveSeason =
+        extractSeasonFromTitle(title) ??
+        (season != null && season > 0 ? season : null);
+    final query = _stripSeasonFromQuery(title);
     if (query.isEmpty) return const [];
 
     try {
@@ -239,9 +407,12 @@ class SubSourceClient {
       );
       final movieId = _pickBestMovieId(
         _extractList(searchResp.data),
-        targetTitle: title,
+        targetTitle: query,
         targetYear: releaseYear,
-        isSeries: season != null && season > 0,
+        isSeries:
+            (effectiveSeason != null && effectiveSeason > 0) ||
+            (episode != null && episode > 0),
+        targetSeason: effectiveSeason,
       );
       if (movieId == null) return const [];
 
@@ -269,12 +440,43 @@ class SubSourceClient {
       }
       if (items.isEmpty) return const [];
 
+      if (effectiveSeason != null && effectiveSeason > 0) {
+        items = items.where((item) {
+          final itemSeason = _int(item['season']);
+          if (itemSeason != null &&
+              itemSeason > 0 &&
+              itemSeason != effectiveSeason) {
+            return false;
+          }
+          final rels = _extractReleaseNames(item);
+          if (rels.isNotEmpty &&
+              rels.every(
+                (r) =>
+                    _hasExplicitOtherSeason(r, effectiveSeason),
+              )) {
+            return false;
+          }
+          return true;
+        }).toList();
+      }
+      if (items.isEmpty) return const [];
+
+      int rankItem(Map<String, dynamic> item) {
+        final relText = _extractReleaseNames(item).join(' ');
+        final fullSeason = item['fullSeason'] == true;
+        if (relText.isEmpty) return fullSeason ? 1 : 2;
+        return _episodeMatchRank(
+          relText,
+          season: effectiveSeason,
+          episode: episode,
+          isFullSeasonHint: fullSeason,
+        );
+      }
+
       items.sort((a, b) {
-        final aRel = _str(a['releaseName'] ?? a['releaseInfo'] ?? a['title']) ?? '';
-        final bRel = _str(b['releaseName'] ?? b['releaseInfo'] ?? b['title']) ?? '';
-        final epA = _matchesEpisodeTag(aRel, season, episode) ? 0 : 1;
-        final epB = _matchesEpisodeTag(bRel, season, episode) ? 0 : 1;
-        if (epA != epB) return epA.compareTo(epB);
+        final rA = rankItem(a);
+        final rB = rankItem(b);
+        if (rA != rB) return rA.compareTo(rB);
         final dlA = _int(a['downloadCount'] ?? a['downloads']) ?? 0;
         final dlB = _int(b['downloadCount'] ?? b['downloads']) ?? 0;
         return dlB.compareTo(dlA);
@@ -288,10 +490,8 @@ class SubSourceClient {
         final rawLang = _str(item['language']) ?? (explicitLang ?? 'Indonesian');
         final langLabel = sanitizeLanguageLabel(rawLang);
         final langCode = languageToCode(langLabel) ?? languageToCode(rawLang);
-        final rawRel =
-            _str(item['releaseName'] ?? item['releaseInfo'] ?? item['title']) ??
-            '';
-        final cleanRel = rawRel.trim();
+        final relNames = _extractReleaseNames(item);
+        final cleanRel = relNames.isEmpty ? '' : relNames.first;
         final String displayName;
         if (explicitLang != null && explicitLang.isNotEmpty) {
           displayName = cleanRel.isEmpty
@@ -360,8 +560,13 @@ class SubSourceClient {
       subDir.createSync(recursive: true);
     }
 
+    final baseNamePrefix = (season != null && season > 0) ||
+            (episode != null && episode > 0)
+        ? 'subsource_${subtitleId}_s${season ?? 0}e${episode ?? 0}'
+        : 'subsource_$subtitleId';
+
     for (final ext in _subtitleExtensions) {
-      final candidate = File(p.join(subDir.path, 'subsource_$subtitleId$ext'));
+      final candidate = File(p.join(subDir.path, '$baseNamePrefix$ext'));
       if (candidate.existsSync()) {
         return SubtitleTrack(
           name: track.name,
@@ -397,7 +602,7 @@ class SubSourceClient {
       final ext = p.extension(extracted.fileName).toLowerCase();
       final safeExt = _subtitleExtensions.contains(ext) ? ext : '.srt';
       final outFile = File(
-        p.join(subDir.path, 'subsource_$subtitleId$safeExt'),
+        p.join(subDir.path, '$baseNamePrefix$safeExt'),
       );
       await outFile.writeAsBytes(extracted.bytes, flush: true);
 
@@ -447,26 +652,91 @@ class SubSourceClient {
         .toList();
   }
 
+  static List<String> _extractReleaseNames(Map<String, dynamic> item) {
+    final out = <String>[];
+    void addRaw(dynamic val) {
+      if (val is String) {
+        final t = val.trim();
+        if (t.isNotEmpty && !out.contains(t)) out.add(t);
+      } else if (val is List) {
+        for (final entry in val) {
+          addRaw(entry);
+        }
+      }
+    }
+
+    addRaw(item['releaseName']);
+    addRaw(item['releaseInfo']);
+    addRaw(item['title']);
+    return out;
+  }
+
+  static bool _hasExplicitOtherSeason(String text, int targetSeason) {
+    final lower = text.toLowerCase();
+    var sawTarget = false;
+    var sawOther = false;
+    for (final m in RegExp(
+      r'(?:^|[^a-z0-9])(?:s0*(\d{1,2})(?=[\s._-]*(?:e|ep\.?)?\d|$|[^a-z0-9])|(?:season|musim)\s*0*(\d{1,2})\b|(\d{1,2})(?:st|nd|rd|th)\s+season\b|(\d{1,2})x\d{1,3}\b)',
+    ).allMatches(lower)) {
+      final raw = m.group(1) ?? m.group(2) ?? m.group(3) ?? m.group(4);
+      final s = raw == null ? null : int.tryParse(raw);
+      if (s == null || s <= 0) continue;
+      if (s == targetSeason) {
+        sawTarget = true;
+      } else {
+        sawOther = true;
+      }
+    }
+    return sawOther && !sawTarget;
+  }
+
   static String? _pickBestMovieId(
     List<Map<String, dynamic>> candidates, {
     required String targetTitle,
     required int? targetYear,
     required bool isSeries,
+    int? targetSeason,
   }) {
     if (candidates.isEmpty) return null;
     final wantedName = normalizeMatchTitle(targetTitle);
+    final wantedSeason =
+        (targetSeason != null && targetSeason > 0) ? targetSeason : null;
+
     int score(Map<String, dynamic> m) {
       var s = 0;
       final candidateTitle = _str(m['title'] ?? m['name']) ?? '';
-      if (normalizeMatchTitle(candidateTitle) == wantedName) {
+      final altTitle = _str(m['alternateTitle']) ?? '';
+      final normTitle = normalizeMatchTitle(_stripSeasonFromQuery(candidateTitle));
+      final normAlt = normalizeMatchTitle(altTitle);
+      if (normTitle == wantedName || (normAlt.isNotEmpty && normAlt == wantedName)) {
         s += 100;
-      } else if (normalizeMatchTitle(candidateTitle).contains(wantedName)) {
+      } else if (normTitle.contains(wantedName) ||
+          (normAlt.isNotEmpty && normAlt.contains(wantedName))) {
         s += 40;
       }
+
       final type = (_str(m['type']) ?? '').toLowerCase();
       final looksSeries =
           type.contains('tv') || type.contains('series') || type.contains('show');
-      if (isSeries == looksSeries) s += 20;
+      if (isSeries) {
+        s += looksSeries ? 20 : -100;
+      } else if (!looksSeries && type.isNotEmpty) {
+        s += 20;
+      }
+
+      final candSeason =
+          _int(m['season']) ?? extractSeasonFromTitle(candidateTitle);
+      if (wantedSeason != null) {
+        if (candSeason == wantedSeason) {
+          s += 200;
+        } else if (candSeason != null && candSeason > 0) {
+          // Kandidat milik season lain — jangan pernah dipilih diam-diam.
+          return -999999;
+        }
+      } else if (candSeason == 1) {
+        s += 10;
+      }
+
       if (targetYear != null) {
         final year = _int(m['year'] ?? m['releaseYear']);
         if (year == targetYear) {
@@ -479,7 +749,7 @@ class SubSourceClient {
     }
 
     Map<String, dynamic>? best;
-    var bestScore = -1;
+    var bestScore = -999998;
     for (final c in candidates) {
       final id = _str(c['movieId'] ?? c['id']);
       if (id == null || id.isEmpty) continue;

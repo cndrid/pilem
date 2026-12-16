@@ -28,6 +28,7 @@ class FakePlaybackEngine implements PlaybackEngine {
   final _positionController = StreamController<Duration>();
   final _durationController = StreamController<Duration>();
   final _playingController = StreamController<bool>();
+  final _bufferingController = StreamController<bool>();
   final _completedController = StreamController<bool>();
   final _errorController = StreamController<String>();
   final _volumeController = StreamController<double>();
@@ -46,6 +47,9 @@ class FakePlaybackEngine implements PlaybackEngine {
 
   @override
   Stream<bool> get playingStream => _playingController.stream;
+
+  @override
+  Stream<bool> get bufferingStream => _bufferingController.stream;
 
   @override
   Stream<bool> get completedStream => _completedController.stream;
@@ -99,6 +103,7 @@ class FakePlaybackEngine implements PlaybackEngine {
   void emitPosition(Duration value) => _positionController.add(value);
   void emitDuration(Duration value) => _durationController.add(value);
   void emitPlaying(bool value) => _playingController.add(value);
+  void emitBuffering(bool value) => _bufferingController.add(value);
   void emitCompleted(bool value) => _completedController.add(value);
   void emitError(String message) => _errorController.add(message);
   void emitVideoTracks(List<mk.VideoTrack> tracks) =>
@@ -173,6 +178,7 @@ class FakePlaybackEngine implements PlaybackEngine {
     await _positionController.close();
     await _durationController.close();
     await _playingController.close();
+    await _bufferingController.close();
     await _completedController.close();
     await _errorController.close();
     await _volumeController.close();
@@ -240,7 +246,11 @@ class FakeCatalogServiceForTest extends FakeCatalogService {
   }
 
   @override
-  Future<SubtitleTrack> prepareSubtitle(SubtitleTrack track) async {
+  Future<SubtitleTrack> prepareSubtitle(
+    SubtitleTrack track, {
+    int? season,
+    int? episode,
+  }) async {
     if (track.url.startsWith('subsource://') && preparedSrtPath != null) {
       return SubtitleTrack(
         name: track.name,
@@ -321,9 +331,16 @@ class FakePlaybackService extends PlaybackService {
   String? lastLoadedLocalSubtitlePath;
   int selectQualityCalls = 0;
   VideoQualityOption? lastSelectedQuality;
+  int playNextEpisodeCalls = 0;
 
   @override
   PlaybackState build() => _initialState;
+
+  @override
+  Future<bool> playNextEpisode() async {
+    playNextEpisodeCalls++;
+    return true;
+  }
 
   @override
   mk.Player? get player => null;
@@ -499,6 +516,7 @@ void main() {
           playbackEngineProvider.overrideWithValue(engine),
           catalogServiceProvider.overrideWithValue(catalog),
           playbackClockProvider.overrideWithValue(() => now),
+          playbackDelayProvider.overrideWithValue((_) async {}),
         ],
       );
       service = container.read(playbackServiceProvider.notifier);
@@ -1230,6 +1248,122 @@ void main() {
         },
       );
     });
+
+    group('reconnect otomatis, buffering & episode berikutnya', () {
+      test(
+        'koneksi putus sebentar saat memutar -> reconnect otomatis dari posisi terakhir tanpa error',
+        () async {
+          await service.play(source: _movieSource());
+          engine.emitPosition(const Duration(minutes: 5));
+          await _flush();
+
+          // Coba reconnect ke-1 gagal, coba ke-2 berhasil.
+          engine.openError = Exception('Connection reset');
+          engine.openThrowCount = 1;
+          engine.emitError('Connection timed out');
+          await _flush();
+
+          final state = container.read(playbackServiceProvider);
+          expect(engine.openCalls, 3);
+          expect(engine.seekCalls.last, const Duration(minutes: 5));
+          expect(catalog.refreshCalls, 0);
+          expect(state.hasError, isFalse);
+          expect(state.isReconnecting, isFalse);
+          expect(state.reconnectAttempt, 0);
+          expect(state.isPlaying, isTrue);
+        },
+      );
+
+      test(
+        'reconnect gagal 3x -> coba refresh stream sekali sebelum tampilkan error',
+        () async {
+          catalog.useRefreshedUrl = true;
+          await service.play(source: _movieSource());
+
+          engine.openError = Exception('Socket timeout');
+          engine.openThrowCount = 3;
+          engine.emitError('Read timed out');
+          await _flush();
+
+          final state = container.read(playbackServiceProvider);
+          expect(engine.openCalls, 5);
+          expect(catalog.refreshCalls, 1);
+          expect(
+            engine.openedMedia.last.uri,
+            'https://stream.pilem.local/segar',
+          );
+          expect(state.hasError, isFalse);
+          expect(state.isReconnecting, isFalse);
+        },
+      );
+
+      test('error fatal (format tidak didukung) tidak memicu reconnect', () async {
+        await service.play(source: _movieSource());
+
+        engine.emitError('Unrecognized file format');
+        await _flush();
+
+        final state = container.read(playbackServiceProvider);
+        expect(engine.openCalls, 1);
+        expect(catalog.refreshCalls, 0);
+        expect(state.hasError, isTrue);
+        expect(state.isReconnecting, isFalse);
+      });
+
+      test('bufferingStream memperbarui PlaybackState.isBuffering', () async {
+        await service.play(source: _movieSource());
+        expect(container.read(playbackServiceProvider).isBuffering, isFalse);
+
+        engine.emitBuffering(true);
+        await _flush();
+        expect(container.read(playbackServiceProvider).isBuffering, isTrue);
+
+        engine.emitBuffering(false);
+        await _flush();
+        expect(container.read(playbackServiceProvider).isBuffering, isFalse);
+      });
+
+      test(
+        'nextEpisode otomatis terdeteksi & playNextEpisode memutar episode lanjutan (termasuk pindah season)',
+        () async {
+          await service.play(source: _seriesSource());
+          await _flush();
+
+          var state = container.read(playbackServiceProvider);
+          expect(state.nextEpisode?.shortLabel, 'S01E03');
+
+          final okNextEp = await service.playNextEpisode();
+          await _flush();
+          expect(okNextEp, isTrue);
+
+          state = container.read(playbackServiceProvider);
+          expect(state.source?.seasonNumber, 1);
+          expect(state.source?.episodeNumber, 3);
+          expect(state.nextEpisode?.shortLabel, 'S02E01');
+
+          // Pindah dari S01E03 ke S02E01.
+          final okNextSeason = await service.playNextEpisode();
+          await _flush();
+          expect(okNextSeason, isTrue);
+
+          state = container.read(playbackServiceProvider);
+          expect(state.source?.seasonNumber, 2);
+          expect(state.source?.episodeNumber, 1);
+
+          // Episode terakhir (S02E03) tidak punya episode lanjutan.
+          await service.play(
+            source: const PlaybackSource(
+              url: 'https://stream.pilem.local/s2e3',
+              title: _seriesTitle,
+              seasonNumber: 2,
+              episodeNumber: 3,
+            ),
+          );
+          await _flush();
+          expect(container.read(playbackServiceProvider).nextEpisode, isNull);
+        },
+      );
+    });
   });
 
   // -- Tes widget PlayerScreen (service palsu, tanpa video nyata) --
@@ -1934,6 +2068,98 @@ void main() {
           'ja',
         );
         expect(container.read(preferredAudioLanguageProvider), 'ja');
+      },
+    );
+
+    testWidgets(
+      'tombol Episode Berikutnya muncul untuk serial dan memanggil playNextEpisode',
+      (tester) async {
+        final fake = FakePlaybackService(
+          initialState: PlaybackState(
+            source: _seriesSource(),
+            isPlaying: true,
+            duration: const Duration(minutes: 40),
+            position: const Duration(minutes: 10),
+            nextEpisode: const NextEpisodeInfo(
+              seasonNumber: 1,
+              episodeNumber: 3,
+              episodeTitle: 'Episode 3',
+            ),
+          ),
+        );
+        await pumpPlayer(tester, fake: fake, source: _seriesSource());
+
+        final nextBtn = find.byKey(const ValueKey('player-next-episode-btn'));
+        expect(nextBtn, findsOneWidget);
+
+        await tester.tap(nextBtn);
+        await tester.pump();
+        expect(fake.playNextEpisodeCalls, 1);
+      },
+    );
+
+    testWidgets(
+      'kartu auto-play episode berikutnya muncul saat selesai, hitung mundur, dan bisa dibatalkan',
+      (tester) async {
+        final fake = FakePlaybackService(
+          initialState: PlaybackState(
+            source: _seriesSource(),
+            isPlaying: false,
+            isCompleted: false,
+            duration: const Duration(minutes: 40),
+            position: const Duration(minutes: 40),
+            nextEpisode: const NextEpisodeInfo(
+              seasonNumber: 1,
+              episodeNumber: 3,
+              episodeTitle: 'Episode 3',
+            ),
+          ),
+        );
+        await pumpPlayer(tester, fake: fake, source: _seriesSource());
+
+        // Simulasikan akhir episode agar listener memicu countdown 10 detik.
+        fake.state = fake.state.copyWith(isCompleted: true);
+        await tester.pump();
+
+        expect(find.byKey(const ValueKey('next-episode-card')), findsOneWidget);
+        expect(find.text('EPISODE BERIKUTNYA'), findsOneWidget);
+        expect(
+          find.text('Memutar otomatis dalam 10 dtk'),
+          findsOneWidget,
+        );
+
+        await tester.pump(const Duration(seconds: 2));
+        expect(
+          find.text('Memutar otomatis dalam 8 dtk'),
+          findsOneWidget,
+        );
+
+        // Batalkan auto-play -> kartu hilang dan countdown tidak memicu playNextEpisode.
+        await tester.tap(
+          find.byKey(const ValueKey('next-episode-cancel-btn')),
+        );
+        await tester.pump();
+        expect(find.byKey(const ValueKey('next-episode-card')), findsNothing);
+
+        await tester.pump(const Duration(seconds: 10));
+        expect(fake.playNextEpisodeCalls, 0);
+      },
+    );
+
+    testWidgets(
+      'indikator Menyambungkan ulang tampil saat isReconnecting == true',
+      (tester) async {
+        final fake = FakePlaybackService(
+          initialState: PlaybackState(
+            source: _movieSource(),
+            isLoading: true,
+            isReconnecting: true,
+            reconnectAttempt: 2,
+          ),
+        );
+        await pumpPlayer(tester, fake: fake, source: _movieSource());
+
+        expect(find.text('Menyambungkan ulang (2/3)…'), findsOneWidget);
       },
     );
   });

@@ -521,7 +521,11 @@ abstract class CatalogService {
   /// Siapkan trek subtitle sebelum dipasang ke pemutar (mis. unduh &
   /// ekstrak arsip `.zip` SubSource ke file lokal). Default mengembalikan
   /// [track] apa adanya.
-  Future<SubtitleTrack> prepareSubtitle(SubtitleTrack track) async => track;
+  Future<SubtitleTrack> prepareSubtitle(
+    SubtitleTrack track, {
+    int? season,
+    int? episode,
+  }) async => track;
 
   /// Apakah pencarian subtitle online (SubSource) siap dipakai (API key terisi).
   Future<bool> hasOnlineSubtitleSearch() async => false;

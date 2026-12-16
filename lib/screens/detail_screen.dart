@@ -524,8 +524,11 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
           maxHeight: resolved.maxHeight,
           isDash: resolved.isDash,
           title: resolved.title.subjectId.isNotEmpty ? resolved.title : _title,
-          seasonNumber: resolved.seasonNumber,
-          episodeNumber: resolved.episodeNumber,
+          seasonNumber:
+              resolved.seasonNumber ?? (_isSeries ? _selectedSeason : null),
+          episodeNumber:
+              resolved.episodeNumber ??
+              (_isSeries ? _selectedEpisode?.number : null),
           resumePosition: widget.resumePosition,
           availableReleases: _releases,
           activeRelease: picked,

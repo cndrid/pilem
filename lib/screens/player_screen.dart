@@ -18,6 +18,7 @@ import '../models/catalog.dart';
 import '../models/subtitle_style.dart';
 import '../services/playback_service.dart';
 import '../services/provider_helpers.dart';
+import '../services/subsource_client.dart';
 import '../utils/platform_info.dart';
 import '../widgets/pilem_motion.dart';
 import '../widgets/subtitle_settings_panel.dart';
@@ -112,6 +113,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   VideoController? _videoController;
   Timer? _hideTimer;
   Timer? _hudTimer;
+  Timer? _nextEpisodeTimer;
+  int? _nextEpisodeCountdown;
+  String? _nextEpisodeDismissedForKey;
   bool _controlsVisible = true;
   double _lastVolume = 0.8;
   bool _isFullScreen = false;
@@ -143,7 +147,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     final service = ref.read(playbackServiceProvider.notifier);
     final player = service.player;
     if (player != null) {
-      _videoController = VideoController(player);
+      _videoController = VideoController(
+        player,
+        configuration: const VideoControllerConfiguration(
+          enableHardwareAcceleration: true,
+          hwdec: 'auto-safe',
+        ),
+      );
     }
     if (widget.autoPlay) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -157,6 +167,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   void dispose() {
     _hideTimer?.cancel();
     _hudTimer?.cancel();
+    _nextEpisodeTimer?.cancel();
     unawaited(_setWakelock(false));
     if (isMobilePlatform) {
       if (_brightnessModified) {
@@ -250,6 +261,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     if (_isClosing) return;
     _isClosing = true;
     _hudTimer?.cancel();
+    _nextEpisodeTimer?.cancel();
     unawaited(_setWakelock(false));
     if (isMobilePlatform) {
       if (_brightnessModified) {
@@ -798,6 +810,91 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     _showControls();
   }
 
+  static String _episodeKeyFor(PlaybackState playback) {
+    final s = playback.source;
+    if (s == null) return '';
+    return '${s.title.subjectId}:${s.seasonNumber ?? ''}:${s.episodeNumber ?? ''}';
+  }
+
+  void _startNextEpisodeCountdown(PlaybackService service, String epKey) {
+    if (_nextEpisodeTimer != null || _nextEpisodeDismissedForKey == epKey) {
+      return;
+    }
+    setState(() => _nextEpisodeCountdown = 10);
+    _nextEpisodeTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        _nextEpisodeTimer = null;
+        return;
+      }
+      final remaining = _nextEpisodeCountdown;
+      if (remaining == null || remaining <= 1) {
+        timer.cancel();
+        _nextEpisodeTimer = null;
+        setState(() => _nextEpisodeCountdown = null);
+        unawaited(_handlePlayNextEpisode(service));
+      } else {
+        setState(() => _nextEpisodeCountdown = remaining - 1);
+      }
+    });
+  }
+
+  void _cancelNextEpisodeCountdown({bool dismiss = false, String? epKey}) {
+    _nextEpisodeTimer?.cancel();
+    _nextEpisodeTimer = null;
+    setState(() {
+      _nextEpisodeCountdown = null;
+      if (dismiss && epKey != null) {
+        _nextEpisodeDismissedForKey = epKey;
+      }
+    });
+  }
+
+  Future<void> _handlePlayNextEpisode(PlaybackService service) async {
+    _nextEpisodeTimer?.cancel();
+    _nextEpisodeTimer = null;
+    if (mounted) {
+      setState(() => _nextEpisodeCountdown = null);
+    }
+    unawaited(service.playNextEpisode());
+    _showControls();
+  }
+
+  bool _shouldShowNextEpisodeCard(PlaybackState playback, String epKey) {
+    if (playback.nextEpisode == null ||
+        playback.hasError ||
+        playback.isLoadingNextEpisode ||
+        _downloadSubtitleOpen) {
+      return false;
+    }
+    if (_nextEpisodeDismissedForKey == epKey) return false;
+    if (playback.isCompleted) return true;
+    if (playback.duration >= const Duration(seconds: 60)) {
+      final remaining = playback.duration - playback.position;
+      return remaining <= const Duration(seconds: 30) &&
+          playback.position < playback.duration;
+    }
+    return false;
+  }
+
+  static String _loadingStatusLabel(PlaybackState playback) {
+    if (playback.isReconnecting) {
+      return playback.reconnectAttempt > 0
+          ? 'Menyambungkan ulang (${playback.reconnectAttempt}/3)…'
+          : 'Menyambungkan ulang…';
+    }
+    if (playback.isLoadingNextEpisode) {
+      return 'Memuat episode berikutnya…';
+    }
+    if (playback.isSwitchingQuality) {
+      return 'Mengganti resolusi…';
+    }
+    if (playback.isBuffering && !playback.isLoading) {
+      return 'Buffering…';
+    }
+    return 'Memuat video…';
+  }
+
   @override
   Widget build(BuildContext context) {
     final playback = ref.watch(playbackServiceProvider);
@@ -806,11 +903,32 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     final service = ref.read(playbackServiceProvider.notifier);
     final source = playback.source ?? widget.source;
     final compact = isMobilePlatform || MediaQuery.sizeOf(context).width < 760;
+    final currentEpKey = _episodeKeyFor(playback);
 
-    // Saat dijeda, kontrol harus muncul kembali.
+    // Saat dijeda, kontrol harus muncul kembali; tangani countdown episode berikutnya.
     ref.listen<PlaybackState>(playbackServiceProvider, (previous, next) {
       if (previous?.isPlaying == true && next.isPlaying == false) {
         _showControls();
+      }
+      final prevKey = previous == null ? '' : _episodeKeyFor(previous);
+      final nextKey = _episodeKeyFor(next);
+      if (previous != null && prevKey != nextKey) {
+        _nextEpisodeTimer?.cancel();
+        _nextEpisodeTimer = null;
+        if (mounted) {
+          setState(() {
+            _nextEpisodeCountdown = null;
+            _nextEpisodeDismissedForKey = null;
+          });
+        }
+      }
+      if (previous?.isCompleted != true &&
+          next.isCompleted &&
+          next.nextEpisode != null &&
+          _nextEpisodeDismissedForKey != nextKey) {
+        _startNextEpisodeCountdown(service, nextKey);
+      } else if (next.isPlaying && _nextEpisodeTimer != null) {
+        _cancelNextEpisodeCountdown();
       }
     });
 
@@ -941,7 +1059,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                     child: Center(child: _buildHudOverlay(_hud!)),
                   ),
                 ),
-              if (playback.isLoading && !playback.hasError)
+              if ((playback.isLoading ||
+                      playback.isReconnecting ||
+                      playback.isLoadingNextEpisode ||
+                      (playback.isBuffering && playback.isPlaying)) &&
+                  !playback.hasError)
                 Center(
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
@@ -951,9 +1073,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                       ),
                       const SizedBox(height: 16),
                       Text(
-                        playback.isSwitchingQuality
-                            ? 'Mengganti resolusi…'
-                            : 'Memuat video…',
+                        _loadingStatusLabel(playback),
                         style: const TextStyle(color: PilemColors.text),
                       ),
                     ],
@@ -965,11 +1085,32 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                   !playback.isLoading &&
                   !playback.hasError)
                 Center(child: _buildEmptyPanel()),
+              if (_shouldShowNextEpisodeCard(playback, currentEpKey))
+                Positioned(
+                  right: 16,
+                  bottom: compact ? 88 : 96,
+                  child: SafeArea(
+                    top: false,
+                    child: _NextEpisodeOverlayCard(
+                      nextEpisode: playback.nextEpisode!,
+                      countdownSeconds: _nextEpisodeCountdown,
+                      onPlayNow: () => _handlePlayNextEpisode(service),
+                      onCancel: () => _cancelNextEpisodeCountdown(
+                        dismiss: true,
+                        epKey: currentEpKey,
+                      ),
+                    ),
+                  ),
+                ),
               if (_downloadSubtitleOpen)
                 _DownloadSubtitlePanel(
                   initialQuery: cleanMovieboxTitle(source.title.title),
                   releaseYear: source.title.releaseYear,
-                  seasonNumber: source.seasonNumber,
+                  seasonNumber:
+                      (source.seasonNumber != null && source.seasonNumber! > 1)
+                          ? source.seasonNumber
+                          : (extractSeasonFromTitle(source.title.title) ??
+                              source.seasonNumber),
                   episodeNumber: source.episodeNumber,
                   compact: compact,
                   activeSubtitleUrl: playback.subtitlesEnabled
@@ -1301,6 +1442,51 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                       scrollDirection: Axis.horizontal,
                       child: Row(
                         children: [
+                          if (playback.nextEpisode != null) ...[
+                            InkWell(
+                              key: const ValueKey('player-next-episode-btn'),
+                              borderRadius: BorderRadius.circular(
+                                PilemColors.radiusSm,
+                              ),
+                              onTap: playback.isLoadingNextEpisode
+                                  ? null
+                                  : () => _handlePlayNextEpisode(service),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 6,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: PilemColors.surfaceRaised,
+                                  borderRadius: BorderRadius.circular(
+                                    PilemColors.radiusSm,
+                                  ),
+                                  border: Border.all(
+                                    color: PilemColors.border,
+                                  ),
+                                ),
+                                child: const Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.skip_next,
+                                      size: 16,
+                                      color: PilemColors.accent,
+                                    ),
+                                    SizedBox(width: 4),
+                                    Text(
+                                      'Berikutnya',
+                                      style: TextStyle(
+                                        color: PilemColors.text,
+                                        fontSize: 13,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                          ],
                           _RateMenu(
                             rate: playback.rate,
                             onSelected: service.setRate,
@@ -1404,6 +1590,20 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                       size: 24,
                     ),
                   ),
+                  if (playback.nextEpisode != null)
+                    IconButton(
+                      key: const ValueKey('player-next-episode-btn'),
+                      tooltip:
+                          'Episode berikutnya (${playback.nextEpisode!.shortLabel})',
+                      onPressed: playback.isLoadingNextEpisode
+                          ? null
+                          : () => _handlePlayNextEpisode(service),
+                      icon: const Icon(
+                        Icons.skip_next,
+                        color: PilemColors.text,
+                        size: 26,
+                      ),
+                    ),
                   const SizedBox(width: 4),
                   IconButton(
                     tooltip: playback.volume == 0 ? 'Bunyikan' : 'Bisukan',
@@ -2572,6 +2772,36 @@ class _DownloadSubtitlePanelState
                             color: PilemColors.text,
                           ),
                         ),
+                        if (widget.seasonNumber != null &&
+                            widget.seasonNumber! > 0 &&
+                            widget.episodeNumber != null &&
+                            widget.episodeNumber! > 0) ...[
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: PilemColors.accentSoft,
+                              borderRadius: BorderRadius.circular(
+                                PilemColors.radiusSm,
+                              ),
+                              border: Border.all(
+                                color: PilemColors.accent.withValues(alpha: 0.45),
+                              ),
+                            ),
+                            child: Text(
+                              'S${widget.seasonNumber.toString().padLeft(2, '0')} '
+                              'E${widget.episodeNumber.toString().padLeft(2, '0')}',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: PilemColors.accent,
+                              ),
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -2810,6 +3040,114 @@ class _DownloadSubtitlePanelState
           ),
         );
       },
+    );
+  }
+}
+
+/// Kartu overlay di pojok kanan bawah untuk lanjut ke episode berikutnya.
+class _NextEpisodeOverlayCard extends StatelessWidget {
+  const _NextEpisodeOverlayCard({
+    required this.nextEpisode,
+    required this.countdownSeconds,
+    required this.onPlayNow,
+    required this.onCancel,
+  });
+
+  final NextEpisodeInfo nextEpisode;
+  final int? countdownSeconds;
+  final VoidCallback onPlayNow;
+  final VoidCallback onCancel;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: const ValueKey('next-episode-card'),
+      constraints: const BoxConstraints(maxWidth: 340),
+      width: 330,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xEB101615),
+        borderRadius: BorderRadius.circular(PilemColors.radiusLg),
+        border: Border.all(color: PilemColors.border),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.5),
+            blurRadius: 18,
+          ),
+        ],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'EPISODE BERIKUTNYA',
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.8,
+              color: PilemColors.accent,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            nextEpisode.displayLabel,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+              color: PilemColors.text,
+            ),
+          ),
+          if (countdownSeconds != null) ...[
+            const SizedBox(height: 4),
+            Text(
+              'Memutar otomatis dalam $countdownSeconds dtk',
+              style: const TextStyle(
+                fontSize: 12,
+                color: PilemColors.textMuted,
+              ),
+            ),
+          ],
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: ElevatedButton(
+                  key: const ValueKey('next-episode-play-now-btn'),
+                  style: ElevatedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    minimumSize: const Size(0, 38),
+                  ),
+                  onPressed: onPlayNow,
+                  child: const Text(
+                    'Putar Sekarang',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              TextButton(
+                key: const ValueKey('next-episode-cancel-btn'),
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  minimumSize: const Size(0, 38),
+                ),
+                onPressed: onCancel,
+                child: const Text('Batal'),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }

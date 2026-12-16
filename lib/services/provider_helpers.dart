@@ -572,12 +572,16 @@ List<SubtitleTrack> sortSubtitlesPreferIndonesian(List<SubtitleTrack> tracks) {
   return sorted;
 }
 
-/// Pilih rilis default terbaik: untuk MovieBox utamakan 480p (non-DASH dulu)
-/// agar pemutaran non-VIP tidak terpotong 15 menit; provider lain pakai
-/// rilis pertama (kualitas tertinggi).
+/// Pilih rilis default terbaik:
+/// - MovieBox: utamakan 480p (non-DASH dulu) agar pemutaran non-VIP tidak
+///   terpotong 15 menit.
+/// - 4KHDHub: utamakan 1080p paling ringan (ukuran terkecil), lalu 720p paling
+///   ringan agar tidak otomatis memuat file 4K berukuran puluhan GB.
+/// - Provider lain: rilis pertama.
 Release? pickPreferredRelease(List<Release> releases) {
   if (releases.isEmpty) return null;
-  if (releases.first.provider == 'moviebox') {
+  final provider = releases.first.provider;
+  if (provider == 'moviebox') {
     final p480 =
         releases.where((r) => r.quality == ReleaseQuality.p480).toList();
     if (p480.isNotEmpty) {
@@ -588,5 +592,34 @@ Release? pickPreferredRelease(List<Release> releases) {
     }
     return releases.first;
   }
+  if (provider == '4khdhub') {
+    final p1080 =
+        releases.where((r) => r.quality == ReleaseQuality.p1080).toList();
+    if (p1080.isNotEmpty) {
+      return _pickLightest(p1080);
+    }
+    final p720 =
+        releases.where((r) => r.quality == ReleaseQuality.p720).toList();
+    if (p720.isNotEmpty) {
+      return _pickLightest(p720);
+    }
+    final topQuality = releases.first.quality;
+    final sameTop = releases.where((r) => r.quality == topQuality).toList();
+    return _pickLightest(sameTop);
+  }
   return releases.first;
+}
+
+Release _pickLightest(List<Release> candidates) {
+  if (candidates.length <= 1) return candidates.first;
+  Release? best;
+  int? bestSize;
+  for (final release in candidates) {
+    final size = release.sizeBytes;
+    if (size != null && size > 0 && (bestSize == null || size < bestSize)) {
+      bestSize = size;
+      best = release;
+    }
+  }
+  return best ?? candidates.first;
 }

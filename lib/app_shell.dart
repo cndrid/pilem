@@ -90,6 +90,8 @@ final activeProviderProvider = NotifierProvider<ActiveProviderNotifier, String>(
 /// Nama tampil provider dari kuncinya.
 String providerDisplayName(String providerKey) {
   return switch (providerKey) {
+    'pusatfilm21' => 'PusatFilm21',
+    'samehadaku' => 'Samehadaku',
     'moviebox' => 'MovieBox',
     '4khdhub' => '4KHDHub',
     'dramachi' => 'Dramachi',

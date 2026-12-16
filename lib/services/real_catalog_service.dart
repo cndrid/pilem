@@ -35,6 +35,8 @@ import '../models/catalog.dart';
 import 'fourkhdhub_client.dart';
 import 'moviebox_client.dart';
 import 'provider_helpers.dart';
+import 'pusatfilm_client.dart';
+import 'samehadaku_client.dart';
 import 'subsource_client.dart';
 import 'tmdb_client.dart';
 
@@ -260,13 +262,18 @@ class RealCatalogService implements CatalogService {
   RealCatalogService({
     required MovieBoxClient movieBox,
     required FourKHdHubClient fourkHub,
+    PusatFilmClient? pusatFilm,
+    SamehadakuClient? samehadaku,
     required TmdbClient tmdb,
     SubSourceClient? subSource,
     required CacheRepository cache,
     required AppDatabase db,
-    this.providerTimeout = const Duration(seconds: 25),
+    this.providerTimeout = const Duration(seconds: 20),
+    this.listingTimeout = const Duration(seconds: 8),
   }) : _movieBox = movieBox,
        _fourkHub = fourkHub,
+       _pusatFilm = pusatFilm,
+       _samehadaku = samehadaku,
        _tmdb = tmdb,
        _subSource = subSource,
        _cache = cache,
@@ -274,13 +281,28 @@ class RealCatalogService implements CatalogService {
 
   final MovieBoxClient _movieBox;
   final FourKHdHubClient _fourkHub;
+  final PusatFilmClient? _pusatFilm;
+  final SamehadakuClient? _samehadaku;
   final TmdbClient _tmdb;
   final SubSourceClient? _subSource;
   final CacheRepository _cache;
   final AppDatabase _db;
 
-  /// Timeout per provider untuk panggilan paralel.
+  /// Timeout per provider untuk panggilan detail/stream/subtitle.
   final Duration providerTimeout;
+
+  /// Timeout lebih singkat per provider pada feed Beranda & Pencarian agar
+  /// satu provider lambat tidak menahan hasil provider lain terlalu lama.
+  final Duration listingTimeout;
+
+  Duration get _effectiveListingTimeout =>
+      listingTimeout < providerTimeout ? listingTimeout : providerTimeout;
+
+  final Map<String, Future<List<Title>>> _inFlightBrowseBase = {};
+  final Map<String, ({List<Title> titles, DateTime expiresAt})>
+  _browseMemoryCache = {};
+  final Map<String, Future<List<Title>>> _inFlightSearch = {};
+  final Map<String, Future<TitleDetails>> _inFlightDetails = {};
 
   // -- cache ---------------------------------------------------------------
 
@@ -349,13 +371,24 @@ class RealCatalogService implements CatalogService {
       final active = rows
           .where((r) => r.enabled)
           .map((r) => r.providerKey)
-          .where((k) => k == 'moviebox' || k == '4khdhub')
+          .where(
+            (k) =>
+                (k == 'pusatfilm21' && _pusatFilm != null) ||
+                (k == 'samehadaku' && _samehadaku != null) ||
+                k == 'moviebox' ||
+                k == '4khdhub',
+          )
           .toList();
       if (active.isNotEmpty) return active;
     } catch (_) {
       // Fallback di bawah.
     }
-    return const ['moviebox', '4khdhub'];
+    return [
+      if (_pusatFilm != null) 'pusatfilm21',
+      if (_samehadaku != null) 'samehadaku',
+      '4khdhub',
+      'moviebox',
+    ];
   }
 
   Future<void> _recordError(String key, String message) async {
@@ -462,28 +495,45 @@ class RealCatalogService implements CatalogService {
   Future<List<Title>> searchTitles(String query, {int page = 1}) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty) return const [];
-    final cacheKey = 'v2|q=${Uri.encodeComponent(trimmed)}|p=$page';
+    final cacheKey = 'v5|q=${Uri.encodeComponent(trimmed)}|p=$page';
     final cachedRaw = await _readCache('search', cacheKey);
     if (cachedRaw != null) {
       final cached = _decodeList(cachedRaw, titleFromJson);
       if (cached != null) return cached;
     }
 
+    final existing = _inFlightSearch[cacheKey];
+    if (existing != null) return existing;
+
+    final future = _fetchAndCacheSearch(trimmed, page, cacheKey);
+    _inFlightSearch[cacheKey] = future;
+    return future.whenComplete(() => _inFlightSearch.remove(cacheKey));
+  }
+
+  Future<List<Title>> _fetchAndCacheSearch(
+    String trimmed,
+    int page,
+    String cacheKey,
+  ) async {
     final active = await _activeProviderKeys();
     if (active.isEmpty) {
       throw const ProviderException(
         providerKey: 'moviebox',
         userMessage:
-            'Tidak ada provider aktif. Aktifkan MovieBox atau 4KHDHub '
-            'di Pengaturan.',
+            'Tidak ada provider aktif. Aktifkan PusatFilm21, Samehadaku, MovieBox, '
+            'atau 4KHDHub di Pengaturan.',
       );
     }
 
+    final listTimeout = _effectiveListingTimeout;
     final results = await Future.wait(
       active.map((key) async {
         try {
-          if (key == '4khdhub' && page > 1) {
-            // 4KHDHub tanpa paginasi — hanya halaman pertama.
+          if ((key == '4khdhub' ||
+                  key == 'pusatfilm21' ||
+                  key == 'samehadaku') &&
+              page > 1) {
+            // Provider HTML tanpa paginasi — hanya halaman pertama.
             return (
               key: key,
               titles: const <Title>[],
@@ -491,12 +541,16 @@ class RealCatalogService implements CatalogService {
             );
           }
           final List<Title> titles;
-          if (key == 'moviebox') {
+          if (key == 'pusatfilm21') {
+            titles = await _pusatFilm!.search(trimmed).timeout(listTimeout);
+          } else if (key == 'samehadaku') {
+            titles = await _samehadaku!.search(trimmed).timeout(listTimeout);
+          } else if (key == 'moviebox') {
             titles = await _movieBox
                 .search(trimmed, page: page)
-                .timeout(providerTimeout);
+                .timeout(listTimeout);
           } else {
-            titles = await _fourkHub.search(trimmed).timeout(providerTimeout);
+            titles = await _fourkHub.search(trimmed).timeout(listTimeout);
           }
           return (key: key, titles: titles, error: null as Object?);
         } catch (e) {
@@ -505,6 +559,8 @@ class RealCatalogService implements CatalogService {
       }),
     );
 
+    final pfTitles = <Title>[];
+    final shTitles = <Title>[];
     final mbTitles = <Title>[];
     final khTitles = <Title>[];
     final errors = <ProviderException>[];
@@ -515,12 +571,16 @@ class RealCatalogService implements CatalogService {
             ? result.error as ProviderException
             : ProviderException.unavailable(result.key, result.error);
         errors.add(friendly);
-        await _recordError(result.key, friendly.userMessage);
+        unawaited(_recordError(result.key, friendly.userMessage));
         continue;
       }
       for (final title in result.titles) {
         if (!seenRaw.add('${title.provider}|${title.subjectId}')) continue;
-        if (title.provider == 'moviebox') {
+        if (title.provider == 'pusatfilm21') {
+          pfTitles.add(title);
+        } else if (title.provider == 'samehadaku') {
+          shTitles.add(title);
+        } else if (title.provider == 'moviebox') {
           mbTitles.add(title);
         } else {
           khTitles.add(title);
@@ -528,7 +588,11 @@ class RealCatalogService implements CatalogService {
       }
     }
 
-    if (mbTitles.isEmpty && khTitles.isEmpty && errors.isNotEmpty) {
+    if (pfTitles.isEmpty &&
+        shTitles.isEmpty &&
+        mbTitles.isEmpty &&
+        khTitles.isEmpty &&
+        errors.isNotEmpty) {
       if (errors.length == 1) throw errors.first;
       throw ProviderException(
         providerKey: active.first,
@@ -537,56 +601,137 @@ class RealCatalogService implements CatalogService {
       );
     }
 
-    // Gabung terpadu: judul Indonesia dari MovieBox → judul luar dari 4KHDHub
-    // (diperkaya metadata MovieBox) → sisa MovieBox yang tidak ada di 4KHDHub.
-    final indoMb = mbTitles.where(isIndonesianTitle).toList();
+    // Gabung terpadu: anime dari Samehadaku, film Indonesia dari PusatFilm21
+    // (cadangan MovieBox), film luar dari 4KHDHub, dan sisa MovieBox.
+    final shEnriched = shTitles.map((sh) {
+      final counterpart =
+          _findMatchingTitle(sh, khTitles) ?? _findMatchingTitle(sh, mbTitles);
+      return counterpart == null ? sh : _enrichTitle(sh, counterpart);
+    }).toList();
+
+    final pfEnriched = pfTitles.map((pf) {
+      final counterpart = _findMatchingTitle(pf, mbTitles);
+      return counterpart == null ? pf : _enrichTitle(pf, counterpart);
+    }).toList();
+    final pfSelectedRaw = <Title>[];
+    for (final pf in pfEnriched) {
+      if (_findMatchingTitle(pf, shEnriched) != null) continue;
+      if (isIndonesianTitle(pf) || _findMatchingTitle(pf, khTitles) == null) {
+        pfSelectedRaw.add(pf);
+      }
+    }
+    final pfPrimary = <Title>[
+      ...pfSelectedRaw.where(isIndonesianTitle),
+      ...pfSelectedRaw.where((t) => !isIndonesianTitle(t)),
+    ];
+
+    final indoMbFallback = <Title>[];
+    for (final mb in mbTitles) {
+      if (!isIndonesianTitle(mb)) continue;
+      if (_findMatchingTitle(mb, pfPrimary) != null) continue;
+      if (_findMatchingTitle(mb, shEnriched) != null) continue;
+      indoMbFallback.add(mb);
+    }
+
+    final indoGuard = <Title>[
+      ...pfPrimary.where(isIndonesianTitle),
+      ...indoMbFallback,
+    ];
     final foreignKh = <Title>[];
     for (final kh in khTitles) {
-      if (_findMatchingTitle(kh, indoMb) != null) continue;
-      final counterpart = _findMatchingTitle(kh, mbTitles);
+      if (_findMatchingTitle(kh, indoGuard) != null) continue;
+      if (_findMatchingTitle(kh, shEnriched) != null) continue;
+      final counterpart =
+          _findMatchingTitle(kh, mbTitles) ?? _findMatchingTitle(kh, pfTitles);
       foreignKh.add(
         counterpart == null ? kh : _enrichTitle(kh, counterpart),
       );
     }
+
     final fallbackMb = <Title>[];
     for (final mb in mbTitles) {
       if (isIndonesianTitle(mb)) continue;
+      if (_findMatchingTitle(mb, pfPrimary) != null) continue;
+      if (_findMatchingTitle(mb, shEnriched) != null) continue;
       if (_findMatchingTitle(mb, khTitles) != null) continue;
       fallbackMb.add(mb);
     }
 
-    final merged = <Title>[...indoMb, ...foreignKh, ...fallbackMb];
+    final merged = <Title>[
+      ...pfPrimary,
+      ...shEnriched,
+      ...indoMbFallback,
+      ...foreignKh,
+      ...fallbackMb,
+    ];
 
-    await _writeCache(
-      'search',
-      cacheKey,
-      jsonEncode(merged.map(titleToJson).toList()),
-      const Duration(hours: 24),
+    unawaited(
+      _writeCache(
+        'search',
+        cacheKey,
+        jsonEncode(merged.map(titleToJson).toList()),
+        const Duration(hours: 24),
+      ),
     );
-    await _persistTitles(merged);
+    unawaited(_persistTitles(merged));
     return merged;
   }
 
   @override
   Future<List<Title>> browse(BrowsePreset preset) async {
-    final cacheKey = 'v3_${preset.name}';
+    final baseFeed = await _loadBrowseBaseFeed();
+    return _sortBrowse(baseFeed, preset);
+  }
+
+  Future<List<Title>> _loadBrowseBaseFeed() async {
+    final active = await _activeProviderKeys();
+    if (active.isEmpty) return const [];
+    final activeKey = active.join(',');
+
+    final memCached = _browseMemoryCache[activeKey];
+    if (memCached != null && DateTime.now().isBefore(memCached.expiresAt)) {
+      return memCached.titles;
+    }
+
+    final cacheKey = 'v7_base|$activeKey';
     final cachedRaw = await _readCache('homepage', cacheKey);
     if (cachedRaw != null) {
       final cached = _decodeList(cachedRaw, titleFromJson);
-      if (cached != null) return cached;
+      if (cached != null) {
+        _browseMemoryCache[activeKey] = (
+          titles: cached,
+          expiresAt: DateTime.now().add(const Duration(minutes: 5)),
+        );
+        return cached;
+      }
     }
 
-    final active = await _activeProviderKeys();
-    if (active.isEmpty) return const [];
+    final inFlight = _inFlightBrowseBase[activeKey];
+    if (inFlight != null) return inFlight;
 
+    final future = _fetchBrowseBaseFeed(active, activeKey, cacheKey);
+    _inFlightBrowseBase[activeKey] = future;
+    return future.whenComplete(() => _inFlightBrowseBase.remove(activeKey));
+  }
+
+  Future<List<Title>> _fetchBrowseBaseFeed(
+    List<String> active,
+    String activeKey,
+    String cacheKey,
+  ) async {
+    final listTimeout = _effectiveListingTimeout;
     final results = await Future.wait(
       active.map((key) async {
         try {
           final List<Title> titles;
-          if (key == 'moviebox') {
-            titles = await _movieBox.browse().timeout(providerTimeout);
+          if (key == 'pusatfilm21') {
+            titles = await _pusatFilm!.browse().timeout(listTimeout);
+          } else if (key == 'samehadaku') {
+            titles = await _samehadaku!.browse().timeout(listTimeout);
+          } else if (key == 'moviebox') {
+            titles = await _movieBox.browse().timeout(listTimeout);
           } else {
-            titles = await _fourkHub.browse().timeout(providerTimeout);
+            titles = await _fourkHub.browse().timeout(listTimeout);
           }
           return (key: key, titles: titles, error: null as Object?);
         } catch (e) {
@@ -595,6 +740,8 @@ class RealCatalogService implements CatalogService {
       }),
     );
 
+    final pfTitles = <Title>[];
+    final shTitles = <Title>[];
     final mbTitles = <Title>[];
     final khTitles = <Title>[];
     final errors = <ProviderException>[];
@@ -605,12 +752,16 @@ class RealCatalogService implements CatalogService {
             ? result.error as ProviderException
             : ProviderException.unavailable(result.key, result.error);
         errors.add(friendly);
-        await _recordError(result.key, friendly.userMessage);
+        unawaited(_recordError(result.key, friendly.userMessage));
         continue;
       }
       for (final title in result.titles) {
         if (!seenRaw.add('${title.provider}|${title.subjectId}')) continue;
-        if (title.provider == 'moviebox') {
+        if (title.provider == 'pusatfilm21') {
+          pfTitles.add(title);
+        } else if (title.provider == 'samehadaku') {
+          shTitles.add(title);
+        } else if (title.provider == 'moviebox') {
           mbTitles.add(title);
         } else {
           khTitles.add(title);
@@ -618,7 +769,11 @@ class RealCatalogService implements CatalogService {
       }
     }
 
-    if (mbTitles.isEmpty && khTitles.isEmpty && errors.isNotEmpty) {
+    if (pfTitles.isEmpty &&
+        shTitles.isEmpty &&
+        mbTitles.isEmpty &&
+        khTitles.isEmpty &&
+        errors.isNotEmpty) {
       if (errors.length == 1) throw errors.first;
       throw ProviderException(
         providerKey: active.first,
@@ -627,17 +782,85 @@ class RealCatalogService implements CatalogService {
       );
     }
 
-    final List<Title> merged;
-    if (mbTitles.isNotEmpty && khTitles.isNotEmpty) {
+    final shEnriched = shTitles.map((sh) {
+      final counterpart =
+          _findMatchingTitle(sh, khTitles) ?? _findMatchingTitle(sh, mbTitles);
+      return counterpart == null ? sh : _enrichTitle(sh, counterpart);
+    }).toList();
+
+    final List<Title> nonAnimeMerged;
+    if (pfTitles.isNotEmpty) {
+      final pfEnriched = pfTitles.map((pf) {
+        final counterpart = _findMatchingTitle(pf, mbTitles);
+        return counterpart == null ? pf : _enrichTitle(pf, counterpart);
+      }).toList();
+      if (khTitles.isNotEmpty) {
+        final pfFiltered = pfEnriched
+            .where(
+              (t) =>
+                  _findMatchingTitle(t, shEnriched) == null &&
+                  (isIndonesianTitle(t) ||
+                      _findMatchingTitle(t, khTitles) == null),
+            )
+            .toList();
+        final pfSelected = <Title>[
+          ...pfFiltered.where(isIndonesianTitle),
+          ...pfFiltered.where((t) => !isIndonesianTitle(t)),
+        ];
+        final indoMbFallback = mbTitles
+            .where(
+              (mb) =>
+                  isIndonesianTitle(mb) &&
+                  _findMatchingTitle(mb, pfSelected) == null &&
+                  _findMatchingTitle(mb, shEnriched) == null,
+            )
+            .toList();
+        final indoPool = <Title>[...pfSelected, ...indoMbFallback];
+        final enrichedKh = <Title>[];
+        for (final kh in khTitles) {
+          if (_findMatchingTitle(kh, indoPool) != null) continue;
+          if (_findMatchingTitle(kh, shEnriched) != null) continue;
+          final counterpart =
+              _findMatchingTitle(kh, mbTitles) ??
+              _findMatchingTitle(kh, pfTitles);
+          enrichedKh.add(
+            counterpart == null ? kh : _enrichTitle(kh, counterpart),
+          );
+        }
+        nonAnimeMerged = _interleave(indoPool, enrichedKh);
+      } else {
+        final extraMb = mbTitles
+            .where(
+              (mb) =>
+                  _findMatchingTitle(mb, pfEnriched) == null &&
+                  _findMatchingTitle(mb, shEnriched) == null,
+            )
+            .toList();
+        nonAnimeMerged = [
+          ...pfEnriched.where((t) => _findMatchingTitle(t, shEnriched) == null),
+          ...extraMb,
+        ];
+      }
+    } else if (mbTitles.isNotEmpty && khTitles.isNotEmpty) {
       final hasExplicitCountry = mbTitles.any(
         (t) => t.country != null && t.country!.isNotEmpty,
       );
       final List<Title> mbSelected;
       if (hasExplicitCountry) {
-        mbSelected = mbTitles.where(isIndonesianTitle).toList();
+        mbSelected = mbTitles
+            .where(
+              (t) =>
+                  isIndonesianTitle(t) &&
+                  _findMatchingTitle(t, shEnriched) == null,
+            )
+            .toList();
       } else {
         final nonDup = mbTitles
-            .where((t) => _findMatchingTitle(t, khTitles) == null)
+            .where(
+              (t) =>
+                  _findMatchingTitle(t, khTitles) == null &&
+                  _findMatchingTitle(t, shEnriched) == null,
+            )
             .toList();
         mbSelected = [
           ...nonDup.where(isIndonesianTitle),
@@ -647,27 +870,41 @@ class RealCatalogService implements CatalogService {
       final enrichedKh = <Title>[];
       for (final kh in khTitles) {
         if (_findMatchingTitle(kh, mbSelected) != null) continue;
+        if (_findMatchingTitle(kh, shEnriched) != null) continue;
         final counterpart = _findMatchingTitle(kh, mbTitles);
         enrichedKh.add(
           counterpart == null ? kh : _enrichTitle(kh, counterpart),
         );
       }
-      merged = _interleave(mbSelected, enrichedKh);
+      nonAnimeMerged = _interleave(mbSelected, enrichedKh);
     } else if (mbTitles.isNotEmpty) {
-      merged = mbTitles;
+      nonAnimeMerged = mbTitles
+          .where((t) => _findMatchingTitle(t, shEnriched) == null)
+          .toList();
     } else {
-      merged = khTitles;
+      nonAnimeMerged = khTitles
+          .where((t) => _findMatchingTitle(t, shEnriched) == null)
+          .toList();
     }
 
-    final sorted = _sortBrowse(merged, preset);
-    await _writeCache(
-      'homepage',
-      cacheKey,
-      jsonEncode(sorted.map(titleToJson).toList()),
-      const Duration(hours: 1),
+    final merged = shEnriched.isEmpty
+        ? nonAnimeMerged
+        : _interleave(shEnriched, nonAnimeMerged);
+
+    _browseMemoryCache[activeKey] = (
+      titles: merged,
+      expiresAt: DateTime.now().add(const Duration(minutes: 5)),
     );
-    await _persistTitles(sorted);
-    return sorted;
+    unawaited(
+      _writeCache(
+        'homepage',
+        cacheKey,
+        jsonEncode(merged.map(titleToJson).toList()),
+        const Duration(hours: 1),
+      ),
+    );
+    unawaited(_persistTitles(merged));
+    return merged;
   }
 
   /// Preset kurasi = pengurutan sisi client atas feed tab server.
@@ -719,9 +956,34 @@ class RealCatalogService implements CatalogService {
       if (cached != null) return cached;
     }
 
+    final existing = _inFlightDetails[cacheKey];
+    if (existing != null) return existing;
+
+    final future = _fetchTitleDetails(
+      provider,
+      subjectId,
+      audioId: audioId,
+      cacheKey: cacheKey,
+    );
+    _inFlightDetails[cacheKey] = future;
+    return future.whenComplete(() => _inFlightDetails.remove(cacheKey));
+  }
+
+  Future<TitleDetails> _fetchTitleDetails(
+    String provider,
+    String subjectId, {
+    String? audioId,
+    required String cacheKey,
+  }) async {
     TitleDetails details;
     try {
-      if (provider == 'moviebox') {
+      if (provider == 'pusatfilm21') {
+        if (_pusatFilm == null) throw ProviderException.notFound(provider);
+        details = await _pusatFilm.details(subjectId).timeout(providerTimeout);
+      } else if (provider == 'samehadaku') {
+        if (_samehadaku == null) throw ProviderException.notFound(provider);
+        details = await _samehadaku.details(subjectId).timeout(providerTimeout);
+      } else if (provider == 'moviebox') {
         details = await _movieBox
             .details(audioId ?? subjectId)
             .timeout(providerTimeout);
@@ -731,7 +993,7 @@ class RealCatalogService implements CatalogService {
         throw ProviderException.notFound(provider);
       }
     } on ProviderException catch (e) {
-      await _recordError(provider, e.userMessage);
+      unawaited(_recordError(provider, e.userMessage));
       rethrow;
     }
 
@@ -739,20 +1001,24 @@ class RealCatalogService implements CatalogService {
     final enrichment = await _tmdb.enrich(details);
     details = enrichment.details;
     if (enrichment.tmdbId != null && enrichment.rawJson != null) {
-      await _persistTmdb(
-        enrichment.tmdbId!,
-        details.title.mediaType,
-        enrichment.rawJson!,
+      unawaited(
+        _persistTmdb(
+          enrichment.tmdbId!,
+          details.title.mediaType,
+          enrichment.rawJson!,
+        ),
       );
     }
 
-    await _writeCache(
-      'details',
-      cacheKey,
-      jsonEncode(titleDetailsToJson(details)),
-      const Duration(hours: 12),
+    unawaited(
+      _writeCache(
+        'details',
+        cacheKey,
+        jsonEncode(titleDetailsToJson(details)),
+        const Duration(hours: 12),
+      ),
     );
-    await _persistDetails(details);
+    unawaited(_persistDetails(details));
     return details;
   }
 
@@ -782,6 +1048,13 @@ class RealCatalogService implements CatalogService {
     int? episode,
     String? audioId,
   }) {
+    if (provider == '4khdhub') {
+      _fourkHub.clearResolveCache();
+    } else if (provider == 'pusatfilm21') {
+      _pusatFilm?.clearCache();
+    } else if (provider == 'samehadaku') {
+      _samehadaku?.clearCache();
+    }
     // Lewati cache stream — ambil token CDN segar.
     return _getStreams(
       provider,
@@ -801,6 +1074,22 @@ class RealCatalogService implements CatalogService {
     String? audioId,
     required bool bypassCache,
   }) async {
+    if (provider == 'pusatfilm21') {
+      if (_pusatFilm == null) throw ProviderException.notFound(provider);
+      final List<Release> releases;
+      try {
+        releases = await _pusatFilm
+            .streams(subjectId)
+            .timeout(providerTimeout);
+      } on ProviderException catch (e) {
+        await _recordError(provider, e.userMessage);
+        rethrow;
+      }
+      // Jangan cache token KotakAjaib/Streamtape di DB (IP-bound & cepat basi).
+      unawaited(_persistReleases(provider, subjectId, releases));
+      return releases;
+    }
+
     final se = season ?? 0;
     final ep = episode ?? 0;
     final cacheKey = '$provider|$subjectId|s${se}e$ep|${audioId ?? ''}';
@@ -814,7 +1103,12 @@ class RealCatalogService implements CatalogService {
 
     List<Release> releases;
     try {
-      if (provider == 'moviebox') {
+      if (provider == 'samehadaku') {
+        if (_samehadaku == null) throw ProviderException.notFound(provider);
+        releases = await _samehadaku
+            .streams(subjectId, season: se, episode: ep)
+            .timeout(providerTimeout);
+      } else if (provider == 'moviebox') {
         releases = await _movieBox
             .streams(audioId ?? subjectId, season: se, episode: ep)
             .timeout(providerTimeout);
@@ -848,13 +1142,15 @@ class RealCatalogService implements CatalogService {
         ),
       );
     }
-    await _writeCache(
-      'streams',
-      cacheKey,
-      jsonEncode(releases.map(releaseToJson).toList()),
-      ttl,
+    unawaited(
+      _writeCache(
+        'streams',
+        cacheKey,
+        jsonEncode(releases.map(releaseToJson).toList()),
+        ttl,
+      ),
     );
-    await _persistReleases(provider, subjectId, releases);
+    unawaited(_persistReleases(provider, subjectId, releases));
     return releases;
   }
 
@@ -869,40 +1165,28 @@ class RealCatalogService implements CatalogService {
     int? episode,
   }) async {
     if (provider == '4khdhub') {
-      final fourkTracks = await _getCrossProviderSubtitlesForFourk(
+      return _getCrossProviderSubtitlesForFourk(
         subjectId,
         title: title,
         releaseYear: releaseYear,
         season: season,
         episode: episode,
       );
-      return _appendSubSourceFallback(
-        fourkTracks,
-        provider: provider,
-        subjectId: subjectId,
-        title: title,
-        releaseYear: releaseYear,
-        season: season,
-        episode: episode,
-      );
+    }
+    if (provider == 'pusatfilm21' || provider == 'samehadaku') {
+      // PusatFilm21/Samehadaku tidak memuat SubSource otomatis saat putar;
+      // pengguna memilih sendiri lewat menu Unduh Subtitle di pemutar.
+      return const [];
     }
     if (provider != 'moviebox') {
       throw ProviderException.notFound(provider);
     }
-    final cacheKey = '$provider|$subjectId|$resourceId';
+    final cacheKey = 'v2|$provider|$subjectId|$resourceId';
     final cachedRaw = await _readCache('captions', cacheKey);
     if (cachedRaw != null) {
       final cached = _decodeList(cachedRaw, subtitleFromJson);
       if (cached != null) {
-        return _appendSubSourceFallback(
-          sortSubtitlesPreferIndonesian(cached),
-          provider: provider,
-          subjectId: subjectId,
-          title: title,
-          releaseYear: releaseYear,
-          season: season,
-          episode: episode,
-        );
+        return sortSubtitlesPreferIndonesian(cached);
       }
     }
 
@@ -939,77 +1223,15 @@ class RealCatalogService implements CatalogService {
       // Subtitle gagal — lanjut fallback SubSource bila ada.
     }
     final sorted = sortSubtitlesPreferIndonesian(tracks);
-    final merged = await _appendSubSourceFallback(
-      sorted,
-      provider: provider,
-      subjectId: subjectId,
-      title: title,
-      releaseYear: releaseYear,
-      season: season,
-      episode: episode,
-    );
-    if (merged.isNotEmpty) {
+    if (sorted.isNotEmpty) {
       await _writeCache(
         'captions',
         cacheKey,
-        jsonEncode(merged.map(subtitleToJson).toList()),
+        jsonEncode(sorted.map(subtitleToJson).toList()),
         const Duration(hours: 24),
       );
     }
-    return merged;
-  }
-
-  /// Fallback ke SubSource bila daftar subtitle masih kosong atau belum ada
-  /// trek Bahasa Indonesia.
-  Future<List<SubtitleTrack>> _appendSubSourceFallback(
-    List<SubtitleTrack> existing, {
-    required String provider,
-    required String subjectId,
-    String? title,
-    int? releaseYear,
-    int? season,
-    int? episode,
-  }) async {
-    final subSource = _subSource;
-    if (subSource == null) return existing;
-    if (existing.isNotEmpty && pickIndonesianSubtitle(existing) != null) {
-      return existing;
-    }
-    var effectiveTitle = title?.trim();
-    var effectiveYear = releaseYear;
-    if (effectiveTitle == null || effectiveTitle.isEmpty) {
-      final detailsRaw = await _readCache('details', '$provider|$subjectId|');
-      if (detailsRaw != null) {
-        final cachedDetails = _decodeObject(detailsRaw, titleDetailsFromJson);
-        if (cachedDetails != null) {
-          effectiveTitle = cachedDetails.title.title.trim();
-          effectiveYear ??= cachedDetails.title.releaseYear;
-        }
-      }
-    }
-    if (effectiveTitle == null || effectiveTitle.isEmpty) {
-      return existing;
-    }
-    try {
-      final extra = await subSource
-          .searchSubtitles(
-            title: effectiveTitle,
-            releaseYear: effectiveYear,
-            season: season,
-            episode: episode,
-            maxResults: 5,
-          )
-          .timeout(providerTimeout);
-      if (extra.isEmpty) return existing;
-      final merged = <SubtitleTrack>[];
-      final seenUrls = <String>{};
-      for (final track in [...existing, ...extra]) {
-        if (seenUrls.add(track.url)) merged.add(track);
-      }
-      return sortSubtitlesPreferIndonesian(merged);
-    } catch (_) {
-      return existing;
-    }
+    return sorted;
   }
 
   /// Cari subtitle lintas-provider (MovieBox) untuk judul 4KHDHub.
@@ -1121,11 +1343,17 @@ class RealCatalogService implements CatalogService {
   }
 
   @override
-  Future<SubtitleTrack> prepareSubtitle(SubtitleTrack track) async {
+  Future<SubtitleTrack> prepareSubtitle(
+    SubtitleTrack track, {
+    int? season,
+    int? episode,
+  }) async {
     final subSource = _subSource;
     if (subSource != null && track.url.startsWith('subsource://')) {
       try {
-        return await subSource.downloadSubtitle(track).timeout(providerTimeout);
+        return await subSource
+            .downloadSubtitle(track, season: season, episode: episode)
+            .timeout(providerTimeout);
       } catch (_) {
         return track;
       }
@@ -1141,19 +1369,71 @@ class RealCatalogService implements CatalogService {
   }) async {
     final wanted = quality ?? release.quality;
     final title = _titleFromRelease(release);
-    var resolvedSubtitle = subtitle;
-    if (resolvedSubtitle != null &&
-        resolvedSubtitle.url.startsWith('subsource://') &&
-        _subSource != null) {
+    // Subtitle SubSource tidak diunduh sinkron di sini supaya video mulai
+    // diputar secepat mungkin; PlaybackService._openSource menanganinya
+    // secara asinkron tepat setelah stream dibuka.
+    final resolvedSubtitle = subtitle;
+    if (release.provider == 'pusatfilm21') {
+      final pusatFilm = _pusatFilm;
+      if (pusatFilm == null) {
+        throw ProviderException.notFound('pusatfilm21');
+      }
+      PusatFilmResolved resolved;
       try {
-        resolvedSubtitle = await _subSource
-            .downloadSubtitle(
-              resolvedSubtitle,
-              season: release.seasonNumber,
-              episode: release.episodeNumber,
-            )
+        resolved = await pusatFilm
+            .resolveRelease(release)
             .timeout(providerTimeout);
-      } catch (_) {}
+      } on ProviderException {
+        rethrow;
+      } catch (e) {
+        throw ProviderException(
+          providerKey: 'pusatfilm21',
+          userMessage: 'Gagal memuat stream PusatFilm21 (Streamtape).',
+          cause: e,
+        );
+      }
+      return PlaybackSource(
+        url: resolved.url,
+        headers: resolved.headers,
+        subtitles: resolvedSubtitle == null ? const [] : [resolvedSubtitle],
+        selectedSubtitle: resolvedSubtitle,
+        maxHeight: null,
+        isDash: false,
+        title: title,
+        seasonNumber: release.seasonNumber,
+        episodeNumber: release.episodeNumber,
+      );
+    }
+    if (release.provider == 'samehadaku') {
+      final samehadaku = _samehadaku;
+      if (samehadaku == null) {
+        throw ProviderException.notFound('samehadaku');
+      }
+      SamehadakuResolved resolved;
+      try {
+        resolved = await samehadaku
+            .resolveRelease(release)
+            .timeout(providerTimeout);
+      } on ProviderException {
+        rethrow;
+      } catch (e) {
+        throw ProviderException(
+          providerKey: 'samehadaku',
+          userMessage: 'Gagal memuat stream anime dari Samehadaku.',
+          cause: e,
+        );
+      }
+      return PlaybackSource(
+        url: resolved.url,
+        headers: resolved.headers,
+        subtitles: resolvedSubtitle == null ? const [] : [resolvedSubtitle],
+        selectedSubtitle: resolvedSubtitle,
+        maxHeight: null,
+        isDash: false,
+        title: title,
+        seasonNumber: release.seasonNumber,
+        episodeNumber: release.episodeNumber,
+      );
     }
     if (release.provider == '4khdhub') {
       FourKResolved resolved;
@@ -1238,17 +1518,39 @@ class RealCatalogService implements CatalogService {
   }
 
   Future<void> _persistTitles(List<Title> titles) async {
-    for (final title in titles) {
-      try {
-        final now = DateTime.now().millisecondsSinceEpoch;
-        await _db
-            .into(_db.titles)
-            .insertOnConflictUpdate(
-              TitlesCompanion.insert(
-                provider: title.provider,
-                subjectId: title.subjectId,
-                mediaType: title.mediaType.dbValue,
-                title: title.title,
+    if (titles.isEmpty) return;
+    try {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      await _db.batch((b) {
+        for (final title in titles) {
+          final companion = TitlesCompanion.insert(
+            provider: title.provider,
+            subjectId: title.subjectId,
+            mediaType: title.mediaType.dbValue,
+            title: title.title,
+            originalTitle: Value(title.originalTitle),
+            releaseYear: Value(title.releaseYear),
+            overview: Value(title.overview),
+            posterUrl: Value(title.posterUrl),
+            backdropUrl: Value(title.backdropUrl),
+            imdbRating: Value(title.imdbRating),
+            durationSeconds: Value(title.durationSeconds),
+            seasonCount: Value(title.seasonCount),
+            genres: Value(
+              title.genres.isEmpty ? null : jsonEncode(title.genres),
+            ),
+            tmdbId: Value(title.tmdbId),
+            fetchedAt: now,
+            createdAt: now,
+            updatedAt: now,
+          );
+          b.insert(
+            _db.titles,
+            companion,
+            onConflict: DoUpdate(
+              (_) => TitlesCompanion(
+                mediaType: Value(title.mediaType.dbValue),
+                title: Value(title.title),
                 originalTitle: Value(title.originalTitle),
                 releaseYear: Value(title.releaseYear),
                 overview: Value(title.overview),
@@ -1258,19 +1560,19 @@ class RealCatalogService implements CatalogService {
                 durationSeconds: Value(title.durationSeconds),
                 seasonCount: Value(title.seasonCount),
                 genres: Value(
-                  title.genres.isEmpty
-                      ? null
-                      : jsonEncode(title.genres),
+                  title.genres.isEmpty ? null : jsonEncode(title.genres),
                 ),
                 tmdbId: Value(title.tmdbId),
-                fetchedAt: now,
-                createdAt: now,
-                updatedAt: now,
+                fetchedAt: Value(now),
+                updatedAt: Value(now),
               ),
-            );
-      } catch (_) {
-        // Best-effort: abaikan kegagalan tulis.
-      }
+              target: [_db.titles.provider, _db.titles.subjectId],
+            ),
+          );
+        }
+      });
+    } catch (_) {
+      // Best-effort: abaikan kegagalan tulis.
     }
   }
 
@@ -1283,59 +1585,68 @@ class RealCatalogService implements CatalogService {
       );
       if (titleId == null) return;
       final now = DateTime.now().millisecondsSinceEpoch;
-      await (_db.delete(
-        _db.seasons,
-      )..where((t) => t.titleId.equals(titleId))).go();
-      await (_db.delete(
-        _db.audioTracks,
-      )..where((t) => t.titleId.equals(titleId))).go();
-      for (final season in details.seasons) {
-        final seasonId = await _db
-            .into(_db.seasons)
-            .insert(
-              SeasonsCompanion.insert(
-                titleId: titleId,
-                number: season.number,
-                name: Value(season.name),
-                episodeCount: Value(season.episodes.length),
-                createdAt: now,
-                updatedAt: now,
-              ),
-            );
-        for (final episode in season.episodes) {
-          await _db
-              .into(_db.episodes)
+      await _db.transaction(() async {
+        await (_db.delete(
+          _db.seasons,
+        )..where((t) => t.titleId.equals(titleId))).go();
+        await (_db.delete(
+          _db.audioTracks,
+        )..where((t) => t.titleId.equals(titleId))).go();
+
+        final episodeInserts = <EpisodesCompanion>[];
+        for (final season in details.seasons) {
+          final seasonId = await _db
+              .into(_db.seasons)
               .insert(
-                EpisodesCompanion.insert(
-                  seasonId: seasonId,
+                SeasonsCompanion.insert(
                   titleId: titleId,
-                  number: episode.number,
-                  title: Value(episode.title),
-                  overview: Value(episode.overview),
-                  durationSeconds: Value(episode.durationSeconds),
-                  stillUrl: Value(episode.stillUrl),
-                  airDate: Value(episode.airDate),
+                  number: season.number,
+                  name: Value(season.name),
+                  episodeCount: Value(season.episodes.length),
                   createdAt: now,
                   updatedAt: now,
                 ),
               );
-        }
-      }
-      for (final track in details.audioTracks) {
-        await _db
-            .into(_db.audioTracks)
-            .insert(
-              AudioTracksCompanion.insert(
+          for (final episode in season.episodes) {
+            episodeInserts.add(
+              EpisodesCompanion.insert(
+                seasonId: seasonId,
                 titleId: titleId,
-                subjectId: track.subjectId,
-                language: track.language,
-                label: track.label,
-                isDefault: Value(track.isDefault),
+                number: episode.number,
+                title: Value(episode.title),
+                overview: Value(episode.overview),
+                durationSeconds: Value(episode.durationSeconds),
+                stillUrl: Value(episode.stillUrl),
+                airDate: Value(episode.airDate),
                 createdAt: now,
                 updatedAt: now,
               ),
             );
-      }
+          }
+        }
+        final audioInserts = [
+          for (final track in details.audioTracks)
+            AudioTracksCompanion.insert(
+              titleId: titleId,
+              subjectId: track.subjectId,
+              language: track.language,
+              label: track.label,
+              isDefault: Value(track.isDefault),
+              createdAt: now,
+              updatedAt: now,
+            ),
+        ];
+        if (episodeInserts.isNotEmpty || audioInserts.isNotEmpty) {
+          await _db.batch((b) {
+            if (episodeInserts.isNotEmpty) {
+              b.insertAll(_db.episodes, episodeInserts);
+            }
+            if (audioInserts.isNotEmpty) {
+              b.insertAll(_db.audioTracks, audioInserts);
+            }
+          });
+        }
+      });
     } catch (_) {
       // Best-effort.
     }
@@ -1346,60 +1657,63 @@ class RealCatalogService implements CatalogService {
     String subjectId,
     List<Release> releases,
   ) async {
+    if (releases.isEmpty) return;
     try {
       final titleId = await _titleRowId(provider, subjectId);
       if (titleId == null) return;
       final now = DateTime.now().millisecondsSinceEpoch;
-      for (final release in releases) {
-        try {
-          final releaseId = await _db
-              .into(_db.releases)
-              .insertOnConflictUpdate(
-                ReleasesCompanion.insert(
-                  titleId: titleId,
-                  provider: provider,
-                  filename: release.filename,
-                  quality: Value(release.quality.dbValue),
-                  codec: Value(release.codec),
-                  sizeBytes: Value(release.sizeBytes),
-                  isDash: Value(release.isDash),
-                  seasonNumber: Value(release.seasonNumber),
-                  episodeNumber: Value(release.episodeNumber),
-                  resourceId: Value(release.resourceId),
-                  fetchedAt: now,
-                  expiresAt: Value(release.expiresAt),
-                  createdAt: now,
-                  updatedAt: now,
-                ),
-              );
-          await (_db.delete(
-            _db.mirrors,
-          )..where((t) => t.releaseId.equals(releaseId))).go();
-          for (var i = 0; i < release.mirrors.length; i++) {
-            final mirror = release.mirrors[i];
-            await _db
-                .into(_db.mirrors)
-                .insert(
-                  MirrorsCompanion.insert(
-                    releaseId: releaseId,
-                    label: mirror.label,
-                    resolverUrl: mirror.resolverUrl,
-                    isDirect: Value(mirror.isDirect),
-                    headers: Value(
-                      mirror.headers.isEmpty
-                          ? null
-                          : jsonEncode(mirror.headers),
-                    ),
-                    sortOrder: Value(i),
+      await _db.transaction(() async {
+        for (final release in releases) {
+          try {
+            final releaseId = await _db
+                .into(_db.releases)
+                .insertOnConflictUpdate(
+                  ReleasesCompanion.insert(
+                    titleId: titleId,
+                    provider: provider,
+                    filename: release.filename,
+                    quality: Value(release.quality.dbValue),
+                    codec: Value(release.codec),
+                    sizeBytes: Value(release.sizeBytes),
+                    isDash: Value(release.isDash),
+                    seasonNumber: Value(release.seasonNumber),
+                    episodeNumber: Value(release.episodeNumber),
+                    resourceId: Value(release.resourceId),
+                    fetchedAt: now,
+                    expiresAt: Value(release.expiresAt),
                     createdAt: now,
                     updatedAt: now,
                   ),
                 );
+            await (_db.delete(
+              _db.mirrors,
+            )..where((t) => t.releaseId.equals(releaseId))).go();
+            if (release.mirrors.isNotEmpty) {
+              await _db.batch((b) {
+                b.insertAll(_db.mirrors, [
+                  for (var i = 0; i < release.mirrors.length; i++)
+                    MirrorsCompanion.insert(
+                      releaseId: releaseId,
+                      label: release.mirrors[i].label,
+                      resolverUrl: release.mirrors[i].resolverUrl,
+                      isDirect: Value(release.mirrors[i].isDirect),
+                      headers: Value(
+                        release.mirrors[i].headers.isEmpty
+                            ? null
+                            : jsonEncode(release.mirrors[i].headers),
+                      ),
+                      sortOrder: Value(i),
+                      createdAt: now,
+                      updatedAt: now,
+                    ),
+                ]);
+              });
+            }
+          } catch (_) {
+            // Satu rilis gagal disimpan — lanjut ke rilis berikutnya.
           }
-        } catch (_) {
-          // Satu rilis gagal disimpan — lanjut ke rilis berikutnya.
         }
-      }
+      });
     } catch (_) {
       // Best-effort.
     }
@@ -1537,6 +1851,17 @@ final realCatalogServiceProvider = Provider<RealCatalogService>((ref) {
     ),
   );
 
+  final pusatFilm = PusatFilmClient(
+    dio: createPusatFilmDio(),
+    baseUrlProvider: () => settings.getString(pusatFilmBaseUrlSettingKey),
+  );
+  ref.onDispose(pusatFilm.close);
+
+  final samehadaku = SamehadakuClient(
+    dio: createPusatFilmDio(),
+    baseUrlProvider: () => settings.getString(samehadakuBaseUrlSettingKey),
+  );
+
   final tmdb = TmdbClient(
     apiKeyProvider: () => settings.getString('tmdb_api_key'),
   );
@@ -1548,6 +1873,8 @@ final realCatalogServiceProvider = Provider<RealCatalogService>((ref) {
   return RealCatalogService(
     movieBox: movieBox,
     fourkHub: fourkHub,
+    pusatFilm: pusatFilm,
+    samehadaku: samehadaku,
     tmdb: tmdb,
     subSource: subSource,
     cache: cache,

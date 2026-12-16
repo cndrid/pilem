@@ -152,7 +152,7 @@ class AppDatabase extends _$AppDatabase {
   }
 
   @override
-  int get schemaVersion => 3;
+  int get schemaVersion => 5;
 
   @override
   MigrationStrategy get migration {
@@ -214,10 +214,76 @@ class AppDatabase extends _$AppDatabase {
 
           await customStatement(_createContinueWatchingViewSql);
         }
+        if (from < 4) {
+          final now = DateTime.now().millisecondsSinceEpoch;
+          await into(providers).insert(
+            ProvidersCompanion.insert(
+              providerKey: 'pusatfilm21',
+              displayName: 'PusatFilm21',
+              enabled: const Value(true),
+              sortOrder: const Value(0),
+              createdAt: now,
+              updatedAt: now,
+            ),
+            mode: InsertMode.insertOrIgnore,
+          );
+          const expectedOrders = {
+            'pusatfilm21': 0,
+            '4khdhub': 1,
+            'moviebox': 2,
+            'dramachi': 3,
+            'bdix_circleftp': 4,
+            'bdix_dhakaflix': 5,
+            'addons': 6,
+          };
+          for (final entry in expectedOrders.entries) {
+            await (update(
+              providers,
+            )..where((t) => t.providerKey.equals(entry.key))).write(
+              ProvidersCompanion(sortOrder: Value(entry.value)),
+            );
+          }
+        }
+        if (from < 5) {
+          final now = DateTime.now().millisecondsSinceEpoch;
+          await into(providers).insert(
+            ProvidersCompanion.insert(
+              providerKey: 'samehadaku',
+              displayName: 'Samehadaku',
+              enabled: const Value(true),
+              sortOrder: const Value(2),
+              createdAt: now,
+              updatedAt: now,
+            ),
+            mode: InsertMode.insertOrIgnore,
+          );
+          const expectedOrders = {
+            'pusatfilm21': 0,
+            '4khdhub': 1,
+            'samehadaku': 2,
+            'moviebox': 3,
+            'dramachi': 4,
+            'bdix_circleftp': 5,
+            'bdix_dhakaflix': 6,
+            'addons': 7,
+          };
+          for (final entry in expectedOrders.entries) {
+            await (update(
+              providers,
+            )..where((t) => t.providerKey.equals(entry.key))).write(
+              ProvidersCompanion(sortOrder: Value(entry.value)),
+            );
+          }
+        }
       },
       beforeOpen: (details) async {
         // WAJIB (schema.sql): agar ON DELETE CASCADE / SET NULL berlaku.
         await customStatement('PRAGMA foreign_keys = ON');
+        try {
+          await customStatement('PRAGMA journal_mode = WAL');
+          await customStatement('PRAGMA synchronous = NORMAL');
+          await customStatement('PRAGMA busy_timeout = 5000');
+        } catch (_) {}
       },
     );
   }
@@ -227,8 +293,8 @@ class AppDatabase extends _$AppDatabase {
     await batch((b) {
       b.insertAll(providers, [
         ProvidersCompanion.insert(
-          providerKey: 'moviebox',
-          displayName: 'MovieBox',
+          providerKey: 'pusatfilm21',
+          displayName: 'PusatFilm21',
           enabled: const Value(true),
           sortOrder: const Value(0),
           createdAt: now,
@@ -243,10 +309,26 @@ class AppDatabase extends _$AppDatabase {
           updatedAt: now,
         ),
         ProvidersCompanion.insert(
+          providerKey: 'samehadaku',
+          displayName: 'Samehadaku',
+          enabled: const Value(true),
+          sortOrder: const Value(2),
+          createdAt: now,
+          updatedAt: now,
+        ),
+        ProvidersCompanion.insert(
+          providerKey: 'moviebox',
+          displayName: 'MovieBox',
+          enabled: const Value(true),
+          sortOrder: const Value(3),
+          createdAt: now,
+          updatedAt: now,
+        ),
+        ProvidersCompanion.insert(
           providerKey: 'dramachi',
           displayName: 'Dramachi',
           enabled: const Value(false),
-          sortOrder: const Value(2),
+          sortOrder: const Value(4),
           createdAt: now,
           updatedAt: now,
         ),
@@ -254,7 +336,7 @@ class AppDatabase extends _$AppDatabase {
           providerKey: 'bdix_circleftp',
           displayName: 'CircleFTP (BDIX)',
           enabled: const Value(false),
-          sortOrder: const Value(3),
+          sortOrder: const Value(5),
           createdAt: now,
           updatedAt: now,
         ),
@@ -262,7 +344,7 @@ class AppDatabase extends _$AppDatabase {
           providerKey: 'bdix_dhakaflix',
           displayName: 'DhakaFlix (BDIX)',
           enabled: const Value(false),
-          sortOrder: const Value(4),
+          sortOrder: const Value(6),
           createdAt: now,
           updatedAt: now,
         ),
@@ -270,7 +352,7 @@ class AppDatabase extends _$AppDatabase {
           providerKey: 'addons',
           displayName: 'Addon Stremio',
           enabled: const Value(false),
-          sortOrder: const Value(5),
+          sortOrder: const Value(7),
           createdAt: now,
           updatedAt: now,
         ),

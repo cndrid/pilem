@@ -61,10 +61,32 @@ class HomeScreen extends ConsumerStatefulWidget {
 }
 
 class _HomeScreenState extends ConsumerState<HomeScreen> {
+  CatalogService? _lastCatalog;
+  String? _lastProviderKey;
+  Future<List<Title>>? _trendingFuture;
+  Future<List<Title>>? _latestFuture;
+  Future<List<Title>>? _topSeriesFuture;
+
+  void _ensureBrowseFutures(CatalogService catalog, String providerKey) {
+    if (_lastCatalog == catalog &&
+        _lastProviderKey == providerKey &&
+        _trendingFuture != null &&
+        _latestFuture != null &&
+        _topSeriesFuture != null) {
+      return;
+    }
+    _lastCatalog = catalog;
+    _lastProviderKey = providerKey;
+    _trendingFuture = catalog.browse(BrowsePreset.trending);
+    _latestFuture = catalog.browse(BrowsePreset.latestReleases);
+    _topSeriesFuture = catalog.browse(BrowsePreset.topRatedSeries);
+  }
+
   @override
   Widget build(BuildContext context) {
     final catalog = ref.watch(catalogServiceProvider);
-    ref.watch(activeProviderProvider);
+    final providerKey = ref.watch(activeProviderProvider);
+    _ensureBrowseFutures(catalog, providerKey);
 
     return SingleChildScrollView(
       child: Column(
@@ -77,6 +99,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   _HeroCarousel(
+                    future: _trendingFuture!,
                     onPlayTitle: (title) {
                       if (widget.onPlayTitle != null) {
                         widget.onPlayTitle!(title);
@@ -99,7 +122,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         ),
                         _CatalogRowSection(
                           title: 'Trending Sekarang',
-                          future: catalog.browse(BrowsePreset.trending),
+                          future: _trendingFuture!,
                           ranked: true,
                           onSeeAll: () =>
                               widget.onOpenBrowse(BrowsePreset.trending),
@@ -108,7 +131,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         ),
                         _CatalogRowSection(
                           title: 'Film Indonesia',
-                          future: catalog.browse(BrowsePreset.trending),
+                          future: _trendingFuture!,
                           titleFilter: isIndonesianTitle,
                           topSpacing: 40,
                           ranked: false,
@@ -120,7 +143,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         const SizedBox(height: 40),
                         _CatalogRowSection(
                           title: 'Baru Ditambahkan — Film',
-                          future: catalog.browse(BrowsePreset.latestReleases),
+                          future: _latestFuture!,
                           mediaTypeFilter: MediaType.movie,
                           ranked: false,
                           onSeeAll: () {
@@ -136,7 +159,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         const SizedBox(height: 40),
                         _CatalogRowSection(
                           title: 'Baru Ditambahkan — Serial',
-                          future: catalog.browse(BrowsePreset.topRatedSeries),
+                          future: _topSeriesFuture!,
                           mediaTypeFilter: MediaType.series,
                           ranked: false,
                           onSeeAll: () {
@@ -184,10 +207,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
 class _HeroCarousel extends ConsumerStatefulWidget {
   const _HeroCarousel({
+    required this.future,
     required this.onPlayTitle,
     required this.onOpenTitle,
   });
 
+  final Future<List<Title>> future;
   final ValueChanged<Title> onPlayTitle;
   final ValueChanged<Title> onOpenTitle;
 
@@ -196,8 +221,6 @@ class _HeroCarousel extends ConsumerStatefulWidget {
 }
 
 class _HeroCarouselState extends ConsumerState<_HeroCarousel> {
-  Future<List<Title>>? _future;
-  String? _lastProviderKey;
   int _index = 0;
   Timer? _timer;
   bool _hovered = false;
@@ -283,16 +306,17 @@ class _HeroCarouselState extends ConsumerState<_HeroCarousel> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    final providerKey = ref.watch(activeProviderProvider);
-    if (_future == null || _lastProviderKey != providerKey) {
-      _lastProviderKey = providerKey;
+  void didUpdateWidget(covariant _HeroCarousel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.future != widget.future) {
       _index = 0;
-      _future = ref.read(catalogServiceProvider).browse(BrowsePreset.trending);
     }
+  }
 
+  @override
+  Widget build(BuildContext context) {
     return FutureBuilder<List<Title>>(
-      future: _future,
+      future: widget.future,
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
           return Container(

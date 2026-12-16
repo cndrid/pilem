@@ -10,6 +10,9 @@ import '../data/fake_catalog_service.dart';
 import '../data/repositories.dart';
 import '../models/audio_preferences.dart';
 import '../models/catalog.dart';
+import '../utils/platform_info.dart';
+import 'provider_helpers.dart';
+import 'subsource_client.dart';
 
 /// Pesan ramah bila tautan stream sudah kedaluwarsa (PRD §5.3).
 const String _expiredMessage = 'Tautan sudah kedaluwarsa, coba lagi.';
@@ -34,6 +37,7 @@ abstract class PlaybackEngine {
   Stream<Duration> get positionStream;
   Stream<Duration> get durationStream;
   Stream<bool> get playingStream;
+  Stream<bool> get bufferingStream;
   Stream<bool> get completedStream;
   Stream<String> get errorStream;
   Stream<double> get volumeStream;
@@ -63,10 +67,44 @@ abstract class PlaybackEngine {
 
 /// Engine nyata: membungkus media_kit `Player` (libmpv internal).
 class MediaKitPlaybackEngine implements PlaybackEngine {
-  MediaKitPlaybackEngine() : _player = mk.Player();
+  MediaKitPlaybackEngine() {
+    late final mk.Player created;
+    created = mk.Player(
+      configuration: mk.PlayerConfiguration(
+        bufferSize: isMobilePlatform ? 64 * 1024 * 1024 : 128 * 1024 * 1024,
+        ready: () => _applyStreamingProperties(created),
+      ),
+    );
+    _player = created;
+  }
 
-  final mk.Player _player;
+  late final mk.Player _player;
   bool _disposed = false;
+
+  static void _applyStreamingProperties(mk.Player player) {
+    final platform = player.platform;
+    if (platform is! mk.NativePlayer) return;
+    final props = <String, String>{
+      'network-timeout': '20',
+      'cache': 'yes',
+      'cache-on-disk': 'no',
+      'demuxer-readahead-secs': isMobilePlatform ? '30' : '60',
+      'demuxer-max-back-bytes': isMobilePlatform
+          ? '${24 * 1024 * 1024}'
+          : '${48 * 1024 * 1024}',
+      'cache-pause-initial': 'yes',
+      'cache-pause-wait': '2',
+      'stream-lavf-o':
+          'reconnect=1,reconnect_streamed=1,reconnect_at_eof=1,reconnect_delay_max=5',
+    };
+    for (final entry in props.entries) {
+      unawaited(
+        platform
+            .setProperty(entry.key, entry.value, waitForInitialization: false)
+            .catchError((_) {}),
+      );
+    }
+  }
 
   @override
   Stream<Duration> get positionStream => _player.stream.position;
@@ -76,6 +114,9 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
 
   @override
   Stream<bool> get playingStream => _player.stream.playing;
+
+  @override
+  Stream<bool> get bufferingStream => _player.stream.buffering;
 
   @override
   Stream<bool> get completedStream => _player.stream.completed;
@@ -174,6 +215,74 @@ final playbackClockProvider = Provider<DateTime Function()>(
   (ref) => DateTime.now,
 );
 
+/// Fungsi tunda untuk backoff reconnect otomatis (tes dapat meng-override
+/// dengan `(_) async {}` supaya cepat).
+final playbackDelayProvider = Provider<Future<void> Function(Duration)>(
+  (ref) => Future<void>.delayed,
+);
+
+/// Informasi episode lanjutan untuk serial yang sedang diputar.
+class NextEpisodeInfo {
+  const NextEpisodeInfo({
+    required this.seasonNumber,
+    required this.episodeNumber,
+    this.episodeTitle,
+  });
+
+  final int seasonNumber;
+  final int episodeNumber;
+  final String? episodeTitle;
+
+  String get shortLabel =>
+      'S${seasonNumber.toString().padLeft(2, '0')}E${episodeNumber.toString().padLeft(2, '0')}';
+
+  String get displayLabel {
+    final title = episodeTitle?.trim();
+    if (title != null && title.isNotEmpty) {
+      return '$shortLabel • $title';
+    }
+    return 'Season $seasonNumber • Episode $episodeNumber';
+  }
+}
+
+/// Cari episode berikutnya dari daftar season (mendukung pindah season).
+NextEpisodeInfo? findNextEpisode(
+  List<Season> seasons, {
+  required int seasonNumber,
+  required int episodeNumber,
+}) {
+  if (seasons.isEmpty) return null;
+  final sortedSeasons =
+      seasons.where((s) => s.number > 0 || seasonNumber == 0).toList()
+        ..sort((a, b) => a.number.compareTo(b.number));
+
+  for (final season in sortedSeasons) {
+    if (season.number == seasonNumber) {
+      final sortedEps = List<Episode>.from(season.episodes)
+        ..sort((a, b) => a.number.compareTo(b.number));
+      for (final ep in sortedEps) {
+        if (ep.number > episodeNumber) {
+          return NextEpisodeInfo(
+            seasonNumber: season.number,
+            episodeNumber: ep.number,
+            episodeTitle: ep.title,
+          );
+        }
+      }
+    } else if (season.number > seasonNumber && season.episodes.isNotEmpty) {
+      final sortedEps = List<Episode>.from(season.episodes)
+        ..sort((a, b) => a.number.compareTo(b.number));
+      final firstEp = sortedEps.first;
+      return NextEpisodeInfo(
+        seasonNumber: season.number,
+        episodeNumber: firstEp.number,
+        episodeTitle: firstEp.title,
+      );
+    }
+  }
+  return null;
+}
+
 // ---------------------------------------------------------------------------
 // State pemutaran (diekspos via Riverpod)
 // ---------------------------------------------------------------------------
@@ -218,6 +327,10 @@ class PlaybackState {
     this.duration = Duration.zero,
     this.isPlaying = false,
     this.isLoading = false,
+    this.isBuffering = false,
+    this.isReconnecting = false,
+    this.reconnectAttempt = 0,
+    this.isCompleted = false,
     this.volume = 1.0,
     this.rate = 1.0,
     this.selectedSubtitle,
@@ -229,6 +342,8 @@ class PlaybackState {
     this.qualityOptions = const [],
     this.selectedQuality,
     this.isSwitchingQuality = false,
+    this.nextEpisode,
+    this.isLoadingNextEpisode = false,
     this.error,
   });
 
@@ -246,6 +361,18 @@ class PlaybackState {
 
   /// true bila sedang membuka media (tampilkan indikator muat).
   final bool isLoading;
+
+  /// true bila player sedang mengisi buffer di tengah pemutaran.
+  final bool isBuffering;
+
+  /// true bila sedang menyambungkan ulang koneksi yang terputus.
+  final bool isReconnecting;
+
+  /// Percobaan sambung ulang saat ini (1..3, 0 bila tidak reconnect).
+  final int reconnectAttempt;
+
+  /// true bila pemutaran mencapai akhir episode/film (EOF).
+  final bool isCompleted;
 
   /// Volume 0..1.
   final double volume;
@@ -279,6 +406,12 @@ class PlaybackState {
 
   /// true saat sedang mengganti rilis resolusi ke stream lain.
   final bool isSwitchingQuality;
+
+  /// Episode berikutnya bila sedang memutar serial dan masih ada lanjutan.
+  final NextEpisodeInfo? nextEpisode;
+
+  /// true saat sedang memuat stream episode berikutnya.
+  final bool isLoadingNextEpisode;
 
   /// Pesan error ramah terakhir (null bila tidak ada error).
   final String? error;
@@ -328,6 +461,10 @@ class PlaybackState {
     Object? duration = _unset,
     Object? isPlaying = _unset,
     Object? isLoading = _unset,
+    Object? isBuffering = _unset,
+    Object? isReconnecting = _unset,
+    Object? reconnectAttempt = _unset,
+    Object? isCompleted = _unset,
     Object? volume = _unset,
     Object? rate = _unset,
     Object? selectedSubtitle = _unset,
@@ -339,6 +476,8 @@ class PlaybackState {
     Object? qualityOptions = _unset,
     Object? selectedQuality = _unset,
     Object? isSwitchingQuality = _unset,
+    Object? nextEpisode = _unset,
+    Object? isLoadingNextEpisode = _unset,
     Object? error = _unset,
   }) {
     return PlaybackState(
@@ -347,6 +486,18 @@ class PlaybackState {
       duration: duration == _unset ? this.duration : duration as Duration,
       isPlaying: isPlaying == _unset ? this.isPlaying : isPlaying as bool,
       isLoading: isLoading == _unset ? this.isLoading : isLoading as bool,
+      isBuffering: isBuffering == _unset
+          ? this.isBuffering
+          : isBuffering as bool,
+      isReconnecting: isReconnecting == _unset
+          ? this.isReconnecting
+          : isReconnecting as bool,
+      reconnectAttempt: reconnectAttempt == _unset
+          ? this.reconnectAttempt
+          : reconnectAttempt as int,
+      isCompleted: isCompleted == _unset
+          ? this.isCompleted
+          : isCompleted as bool,
       volume: volume == _unset ? this.volume : volume as double,
       rate: rate == _unset ? this.rate : rate as double,
       selectedSubtitle: selectedSubtitle == _unset
@@ -376,6 +527,12 @@ class PlaybackState {
       isSwitchingQuality: isSwitchingQuality == _unset
           ? this.isSwitchingQuality
           : isSwitchingQuality as bool,
+      nextEpisode: nextEpisode == _unset
+          ? this.nextEpisode
+          : nextEpisode as NextEpisodeInfo?,
+      isLoadingNextEpisode: isLoadingNextEpisode == _unset
+          ? this.isLoadingNextEpisode
+          : isLoadingNextEpisode as bool,
       error: error == _unset ? this.error : error as String?,
     );
   }
@@ -422,7 +579,11 @@ class PlaybackService extends Notifier<PlaybackState> {
   /// Jam untuk throttle simpan — dibaca di [build] (bukan di jalur
   /// dispose) karena `ref.read` dilarang di dalam lifecycle Riverpod.
   DateTime Function()? _clock;
+  Future<void> Function(Duration)? _delay;
   final List<StreamSubscription<void>> _subscriptions = [];
+
+  int _sessionId = 0;
+  bool _reconnecting = false;
 
   /// Cermin field state untuk jalur dispose (state Notifier tidak boleh
   /// dibaca setelah provider di-dispose).
@@ -462,6 +623,7 @@ class PlaybackService extends Notifier<PlaybackState> {
     _catalog = ref.watch(catalogServiceProvider);
     _settings = ref.watch(settingsRepositoryProvider);
     _clock = ref.watch(playbackClockProvider);
+    _delay = ref.watch(playbackDelayProvider);
     final engine = _engine;
     if (engine != null) {
       unawaited(_cancelSubscriptions());
@@ -469,6 +631,7 @@ class PlaybackService extends Notifier<PlaybackState> {
         engine.positionStream.listen(_onPosition),
         engine.durationStream.listen(_onDuration),
         engine.playingStream.listen(_onPlaying),
+        engine.bufferingStream.listen(_onBuffering),
         engine.completedStream.listen(_onCompleted),
         engine.errorStream.listen(_onError),
         engine.volumeStream.listen(_onVolume),
@@ -501,8 +664,11 @@ class PlaybackService extends Notifier<PlaybackState> {
   /// Melempar [ProviderException] dengan pesan Indonesia bila media gagal
   /// dibuka (termasuk bila token kedaluwarsa dan refresh sekali gagal).
   Future<void> play({required PlaybackSource source}) async {
+    final session = ++_sessionId;
+    _reconnecting = false;
     // Simpan posisi sumber lama sebelum berganti.
     await _saveProgress(force: true);
+    if (session != _sessionId) return;
     _currentSource = source;
     _currentPosition = source.resumePosition;
     _currentDuration = Duration.zero;
@@ -516,6 +682,7 @@ class PlaybackService extends Notifier<PlaybackState> {
     _activeEngineAudioTrack = null;
     _userPickedAudioTrack = false;
     _preferredAudioLangForSession = await _resolvePreferredAudioLanguage();
+    if (session != _sessionId) return;
 
     final initialQualities = _optionsFromReleases(
       source.availableReleases,
@@ -532,6 +699,10 @@ class PlaybackService extends Notifier<PlaybackState> {
       duration: Duration.zero,
       isPlaying: false,
       isLoading: true,
+      isBuffering: false,
+      isReconnecting: false,
+      reconnectAttempt: 0,
+      isCompleted: false,
       volume: state.volume,
       rate: state.rate,
       selectedSubtitle: source.selectedSubtitle,
@@ -543,10 +714,17 @@ class PlaybackService extends Notifier<PlaybackState> {
       qualityOptions: initialQualities,
       selectedQuality: initialSelected,
       isSwitchingQuality: false,
+      nextEpisode: null,
+      isLoadingNextEpisode: false,
     );
 
     if (source.availableReleases.isEmpty && source.title.subjectId.isNotEmpty) {
       unawaited(_loadFallbackReleases(source));
+    }
+    if (source.seasonNumber != null &&
+        source.episodeNumber != null &&
+        source.title.subjectId.isNotEmpty) {
+      unawaited(_loadNextEpisode(source, session));
     }
 
     try {
@@ -569,7 +747,10 @@ class PlaybackService extends Notifier<PlaybackState> {
   }
 
   /// Buka satu sumber di engine; refresh token sekali bila kedaluwarsa.
-  Future<void> _openSource(PlaybackSource source) async {
+  Future<void> _openSource(
+    PlaybackSource source, {
+    bool allowRefreshOnExpired = true,
+  }) async {
     final engine = _engine;
     if (engine == null) {
       throw ProviderException(
@@ -581,12 +762,12 @@ class PlaybackService extends Notifier<PlaybackState> {
     try {
       await engine.open(media);
     } catch (e) {
-      if (_looksExpired(e) && !_didRefresh) {
+      if (allowRefreshOnExpired && _looksExpired(e) && !_didRefresh) {
         _didRefresh = true;
         final refreshed = await _refreshSource(source);
         _currentSource = refreshed;
         state = state.copyWith(source: refreshed);
-        await _openSource(refreshed);
+        await _openSource(refreshed, allowRefreshOnExpired: false);
         return;
       }
       throw _wrapOpenError(e, source);
@@ -600,14 +781,44 @@ class PlaybackService extends Notifier<PlaybackState> {
       _currentPosition = source.resumePosition;
       state = state.copyWith(position: source.resumePosition);
     }
+    final selectedSub = source.selectedSubtitle;
+    if (selectedSub != null &&
+        selectedSub.url.startsWith('subsource://') &&
+        (selectedSub.localPath == null || selectedSub.localPath!.isEmpty)) {
+      final session = _sessionId;
+      await _setEngineSubtitle(null);
+      state = state.copyWith(
+        isLoading: false,
+        isPlaying: true,
+        subtitlesEnabled: false,
+        selectedSubtitle: null,
+      );
+      unawaited(_applySubSourceSubtitleAsync(selectedSub, session));
+      return;
+    }
     // Subtitle gagal dimuat tidak menggagalkan pemutaran.
-    final subtitleOk = await _applySubtitle(source.selectedSubtitle);
+    final subtitleOk = await _applySubtitle(selectedSub);
     state = state.copyWith(
       isLoading: false,
       isPlaying: true,
-      subtitlesEnabled: subtitleOk && source.selectedSubtitle != null,
-      selectedSubtitle: subtitleOk ? source.selectedSubtitle : null,
+      subtitlesEnabled: subtitleOk && selectedSub != null,
+      selectedSubtitle: subtitleOk ? selectedSub : null,
     );
+  }
+
+  Future<void> _applySubSourceSubtitleAsync(
+    SubtitleTrack track,
+    int session,
+  ) async {
+    final ok = await _applySubtitle(track);
+    if (session != _sessionId || _currentSource == null) return;
+    if (ok && !state.subtitlesEnabled && state.selectedSubtitle == null) {
+      state = state.copyWith(
+        subtitlesEnabled: true,
+        selectedSubtitle: track,
+        selectedEmbeddedSubtitle: null,
+      );
+    }
   }
 
   /// Ambil stream segar (token CDN baru) lalu resolve ulang sumber putar.
@@ -643,9 +854,9 @@ class PlaybackService extends Notifier<PlaybackState> {
       );
       return _copySource(
         resolved,
-        title: resolved.title.subjectId.isNotEmpty
-            ? resolved.title
-            : source.title,
+        title: source.title.subjectId.isNotEmpty
+            ? source.title
+            : resolved.title,
         resumePosition: _currentPosition,
         selectedSubtitle:
             resolved.selectedSubtitle ?? source.selectedSubtitle,
@@ -921,13 +1132,26 @@ class PlaybackService extends Notifier<PlaybackState> {
     return true;
   }
 
+  int? _effectiveSubtitleSeason(PlaybackSource? source) {
+    if (source == null) return null;
+    if (source.seasonNumber != null && source.seasonNumber! > 1) {
+      return source.seasonNumber;
+    }
+    return extractSeasonFromTitle(source.title.title) ?? source.seasonNumber;
+  }
+
   /// Unduh/siapkan subtitle online (mis. SubSource) lalu langsung terapkan
   /// ke pemutar dan simpan ke daftar subtitle sesi ini.
   Future<bool> downloadAndApplySubtitle(SubtitleTrack track) async {
     final source = _currentSource;
     if (source == null) return false;
     final prepared =
-        await (_catalog?.prepareSubtitle(track) ?? Future.value(track));
+        await (_catalog?.prepareSubtitle(
+              track,
+              season: _effectiveSubtitleSeason(source),
+              episode: source.episodeNumber,
+            ) ??
+            Future.value(track));
     if (prepared.url.startsWith('subsource://') &&
         (prepared.localPath == null || prepared.localPath!.isEmpty)) {
       _showErrorToast(
@@ -1128,6 +1352,8 @@ class PlaybackService extends Notifier<PlaybackState> {
       activeRelease: targetRelease,
     );
 
+    _sessionId++;
+    _reconnecting = false;
     _didRefresh = false;
     _userPickedVideoTrack = false;
     _engineVideoTracks = const [];
@@ -1178,18 +1404,172 @@ class PlaybackService extends Notifier<PlaybackState> {
     }
   }
 
+  /// Muat dan putar episode berikutnya untuk serial yang sedang ditonton.
+  Future<bool> playNextEpisode() async {
+    final source = _currentSource;
+    final next = state.nextEpisode;
+    final catalog = _catalog;
+    if (source == null ||
+        next == null ||
+        catalog == null ||
+        state.isLoadingNextEpisode) {
+      return false;
+    }
+
+    final session = _sessionId;
+    final currentRate = state.rate;
+    final currentVolume = state.volume;
+    final wantedQuality =
+        source.activeRelease?.quality ??
+        state.selectedQuality?.release?.quality;
+    final hadSubtitles =
+        state.subtitlesEnabled || state.selectedSubtitle != null;
+
+    state = state.copyWith(isLoadingNextEpisode: true, error: null);
+    try {
+      final releases = await catalog.getStreams(
+        source.title.provider,
+        source.title.subjectId,
+        season: next.seasonNumber,
+        episode: next.episodeNumber,
+      );
+      if (session != _sessionId) return false;
+      if (releases.isEmpty) {
+        throw const ProviderException(
+          providerKey: 'playback',
+          userMessage: 'Stream episode berikutnya belum tersedia.',
+        );
+      }
+
+      Release? picked;
+      if (wantedQuality != null &&
+          wantedQuality != ReleaseQuality.unknown &&
+          wantedQuality != ReleaseQuality.multi) {
+        for (final r in releases) {
+          if (r.quality == wantedQuality) {
+            picked = r;
+            break;
+          }
+        }
+      }
+      picked ??= pickPreferredRelease(releases) ?? releases.first;
+
+      List<SubtitleTrack> subtitles = const [];
+      try {
+        subtitles = sortSubtitlesPreferIndonesian(
+          await catalog.getSubtitles(
+            picked.provider,
+            source.title.subjectId,
+            picked.resourceId ?? '',
+            title: source.title.title,
+            releaseYear: source.title.releaseYear,
+            season: next.seasonNumber,
+            episode: next.episodeNumber,
+          ),
+        );
+      } catch (_) {}
+      final pickedSub = hadSubtitles && subtitles.isNotEmpty
+          ? subtitles.first
+          : null;
+
+      final resolved = await catalog.resolvePlaybackSource(
+        picked,
+        quality: picked.quality,
+        subtitle: pickedSub,
+      );
+      if (session != _sessionId) return false;
+
+      final nextSource = PlaybackSource(
+        url: resolved.url,
+        headers: resolved.headers,
+        subtitles: subtitles.isNotEmpty ? subtitles : resolved.subtitles,
+        selectedSubtitle: resolved.selectedSubtitle ?? pickedSub,
+        maxHeight: resolved.maxHeight,
+        isDash: resolved.isDash,
+        title: source.title.subjectId.isNotEmpty
+            ? source.title
+            : resolved.title,
+        seasonNumber: next.seasonNumber,
+        episodeNumber: next.episodeNumber,
+        resumePosition: Duration.zero,
+        availableReleases: releases,
+        activeRelease: picked,
+      );
+
+      await play(source: nextSource);
+      if (currentRate != 1.0) await setRate(currentRate);
+      await setVolume(currentVolume);
+      _showInfoToast('Memutar episode berikutnya', next.displayLabel);
+      return true;
+    } on ProviderException catch (e) {
+      if (session == _sessionId) {
+        state = state.copyWith(isLoadingNextEpisode: false);
+        _showErrorToast('Gagal memuat episode berikutnya', e.userMessage);
+      }
+      return false;
+    } catch (_) {
+      if (session == _sessionId) {
+        state = state.copyWith(isLoadingNextEpisode: false);
+        _showErrorToast(
+          'Gagal memuat episode berikutnya',
+          'Stream episode berikutnya tidak bisa dimuat.',
+        );
+      }
+      return false;
+    }
+  }
+
+  Future<void> _loadNextEpisode(PlaybackSource source, int session) async {
+    final catalog = _catalog;
+    final se = source.seasonNumber;
+    final ep = source.episodeNumber;
+    if (catalog == null ||
+        se == null ||
+        ep == null ||
+        source.title.subjectId.isEmpty) {
+      return;
+    }
+    try {
+      final details = await catalog.getTitleDetails(
+        source.title.provider,
+        source.title.subjectId,
+      );
+      if (session != _sessionId || _currentSource == null) return;
+      final next = findNextEpisode(
+        details.seasons,
+        seasonNumber: se,
+        episodeNumber: ep,
+      );
+      if (next != null) {
+        state = state.copyWith(nextEpisode: next);
+      }
+    } catch (_) {
+      // Best-effort: kegagalan memuat info episode lanjutan tidak memengaruhi pemutaran.
+    }
+  }
+
   /// Berhenti + simpan posisi tonton. Dipakai saat menutup layar pemutar.
   Future<void> stop() async {
+    _sessionId++;
+    _reconnecting = false;
     await _saveProgress(force: true);
     try {
       await _engine?.stop();
     } catch (_) {}
-    state = state.copyWith(isPlaying: false, isLoading: false);
+    state = state.copyWith(
+      isPlaying: false,
+      isLoading: false,
+      isBuffering: false,
+      isReconnecting: false,
+      reconnectAttempt: 0,
+    );
   }
 
   /// Hentikan player + simpan posisi terakhir. Dipanggil saat provider
   /// di-dispose (mis. aplikasi ditutup).
   Future<void> dispose() async {
+    _sessionId++;
+    _reconnecting = false;
     await _saveProgress(force: true);
     await _cancelSubscriptions();
     try {
@@ -1210,7 +1590,11 @@ class PlaybackService extends Notifier<PlaybackState> {
       return true;
     }
     try {
-      final prepared = await (_catalog?.prepareSubtitle(track) ??
+      final prepared = await (_catalog?.prepareSubtitle(
+            track,
+            season: _effectiveSubtitleSeason(_currentSource),
+            episode: _currentSource?.episodeNumber,
+          ) ??
           Future.value(track));
       if (prepared.url.startsWith('subsource://') &&
           (prepared.localPath == null || prepared.localPath!.isEmpty)) {
@@ -1279,8 +1663,26 @@ class PlaybackService extends Notifier<PlaybackState> {
   }
 
   void _onPlaying(bool playing) {
-    if (state.isPlaying != playing) {
-      state = state.copyWith(isPlaying: playing);
+    if (playing) {
+      if (!state.isPlaying ||
+          state.isReconnecting ||
+          state.reconnectAttempt != 0 ||
+          state.isCompleted) {
+        state = state.copyWith(
+          isPlaying: true,
+          isReconnecting: false,
+          reconnectAttempt: 0,
+          isCompleted: false,
+        );
+      }
+    } else if (state.isPlaying) {
+      state = state.copyWith(isPlaying: false);
+    }
+  }
+
+  void _onBuffering(bool buffering) {
+    if (state.isBuffering != buffering) {
+      state = state.copyWith(isBuffering: buffering);
     }
   }
 
@@ -1616,20 +2018,62 @@ class PlaybackService extends Notifier<PlaybackState> {
   /// Player mencapai akhir (EOF): simpan posisi + tandai selesai.
   Future<void> _onCompleted(bool completed) async {
     if (!completed) return;
-    state = state.copyWith(isPlaying: false);
+    state = state.copyWith(
+      isPlaying: false,
+      isBuffering: false,
+      isCompleted: true,
+    );
     await _saveProgress(force: true);
     await _markCompleted();
   }
 
-  /// Error dari player: token kedaluwarsa -> refresh sekali; selain itu
+  static bool _looksTransientNetworkError(String message) {
+    if (_looksExpired(message)) return false;
+    final text = message.toLowerCase();
+    if (text.contains('unrecognized file format') ||
+        text.contains('unsupported') ||
+        text.contains('no such file') ||
+        text.contains('does not exist') ||
+        text.contains('invalid argument') ||
+        text.contains('404')) {
+      return false;
+    }
+    return text.contains('timed out') ||
+        text.contains('timeout') ||
+        text.contains('connection reset') ||
+        text.contains('connection refused') ||
+        text.contains('connection closed') ||
+        text.contains('broken pipe') ||
+        text.contains('end of file') ||
+        text.contains('eof') ||
+        text.contains('network') ||
+        text.contains('socket') ||
+        text.contains('tls') ||
+        text.contains('ssl') ||
+        text.contains('http') ||
+        text.contains('failed to open') ||
+        text.contains('loading failed') ||
+        text.contains('error reading') ||
+        text.contains('i/o error') ||
+        text.contains('server returned 5');
+  }
+
+  /// Error dari player: token kedaluwarsa -> refresh sekali; gangguan jaringan
+  /// sementara -> sambung ulang otomatis dari posisi terakhir; selain itu
   /// tampilkan pesan ramah di state + toast.
   void _onError(String message) {
     if (message.isEmpty) return;
     final source = _currentSource;
-    if (source == null) return;
+    if (source == null || _reconnecting) return;
     if (_looksExpired(message) && !_didRefresh) {
       _didRefresh = true;
       unawaited(_refreshAndReplay(source));
+      return;
+    }
+    final isHttp =
+        source.url.startsWith('http://') || source.url.startsWith('https://');
+    if (isHttp && _looksTransientNetworkError(message)) {
+      unawaited(_reconnectCurrentSource(source));
       return;
     }
     const userMessage =
@@ -1638,8 +2082,135 @@ class PlaybackService extends Notifier<PlaybackState> {
       error: userMessage,
       isPlaying: false,
       isLoading: false,
+      isBuffering: false,
+      isReconnecting: false,
+      reconnectAttempt: 0,
     );
     _showErrorToast('Video gagal diputar', 'Periksa koneksi lalu coba lagi.');
+  }
+
+  Future<void> _reconnectCurrentSource(PlaybackSource source) async {
+    final session = _sessionId;
+    _reconnecting = true;
+    await _saveProgress(force: true);
+    if (session != _sessionId || _currentSource == null) {
+      _reconnecting = false;
+      return;
+    }
+
+    final resumeAt = _currentPosition;
+    final currentRate = state.rate;
+    final currentVolume = state.volume;
+    final activeSub = state.subtitlesEnabled ? state.selectedSubtitle : null;
+    const delays = [
+      Duration(seconds: 2),
+      Duration(seconds: 4),
+      Duration(seconds: 8),
+    ];
+
+    var expiredHit = false;
+    final delayFn = _delay ?? Future<void>.delayed;
+    for (var i = 0; i < delays.length; i++) {
+      final attempt = i + 1;
+      state = state.copyWith(
+        isReconnecting: true,
+        reconnectAttempt: attempt,
+        isLoading: true,
+        isPlaying: false,
+        error: null,
+      );
+      await delayFn(delays[i]);
+      if (session != _sessionId || _currentSource == null) {
+        _reconnecting = false;
+        return;
+      }
+      final replaySource = _copySource(
+        source,
+        resumePosition: resumeAt,
+        selectedSubtitle: activeSub,
+        clearSelectedSubtitle: activeSub == null,
+      );
+      try {
+        await _openSource(replaySource, allowRefreshOnExpired: false);
+        if (session != _sessionId) {
+          _reconnecting = false;
+          return;
+        }
+        if (currentRate != 1.0) await setRate(currentRate);
+        await setVolume(currentVolume);
+        _reconnecting = false;
+        state = state.copyWith(
+          isReconnecting: false,
+          reconnectAttempt: 0,
+          isLoading: false,
+          isBuffering: false,
+          error: null,
+        );
+        return;
+      } catch (e) {
+        if (_looksExpired(e)) {
+          expiredHit = true;
+          break;
+        }
+      }
+    }
+
+    if ((expiredHit || !_didRefresh) &&
+        !_didRefresh &&
+        session == _sessionId &&
+        _currentSource != null) {
+      _didRefresh = true;
+      try {
+        final refreshed = await _refreshSource(
+          _copySource(
+            source,
+            resumePosition: resumeAt,
+            selectedSubtitle: activeSub,
+            clearSelectedSubtitle: activeSub == null,
+          ),
+        );
+        if (session != _sessionId) {
+          _reconnecting = false;
+          return;
+        }
+        _currentSource = refreshed;
+        state = state.copyWith(source: refreshed);
+        await _openSource(refreshed, allowRefreshOnExpired: false);
+        if (session != _sessionId) {
+          _reconnecting = false;
+          return;
+        }
+        if (currentRate != 1.0) await setRate(currentRate);
+        await setVolume(currentVolume);
+        _reconnecting = false;
+        state = state.copyWith(
+          isReconnecting: false,
+          reconnectAttempt: 0,
+          isLoading: false,
+          isBuffering: false,
+          error: null,
+        );
+        return;
+      } catch (_) {}
+    }
+
+    if (session == _sessionId) {
+      _reconnecting = false;
+      const userMessage =
+          'Video gagal diputar. Periksa koneksi lalu coba lagi.';
+      state = state.copyWith(
+        error: userMessage,
+        isPlaying: false,
+        isLoading: false,
+        isBuffering: false,
+        isReconnecting: false,
+        reconnectAttempt: 0,
+      );
+      _showErrorToast(
+        'Video gagal diputar',
+        'Periksa koneksi lalu coba lagi.',
+      );
+    }
   }
 
   /// Refresh stream lalu putar ulang dari posisi terakhir (jalur error
@@ -1746,6 +2317,7 @@ class PlaybackService extends Notifier<PlaybackState> {
     Duration? resumePosition,
     List<SubtitleTrack>? subtitles,
     SubtitleTrack? selectedSubtitle,
+    bool clearSelectedSubtitle = false,
     List<Release>? availableReleases,
     Release? activeRelease,
   }) {
@@ -1753,7 +2325,9 @@ class PlaybackService extends Notifier<PlaybackState> {
       url: source.url,
       headers: source.headers,
       subtitles: subtitles ?? source.subtitles,
-      selectedSubtitle: selectedSubtitle ?? source.selectedSubtitle,
+      selectedSubtitle: clearSelectedSubtitle
+          ? null
+          : (selectedSubtitle ?? source.selectedSubtitle),
       maxHeight: source.maxHeight,
       isDash: source.isDash,
       title: title ?? source.title,

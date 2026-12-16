@@ -421,7 +421,11 @@ class FakeCatalogService implements CatalogService {
   }
 
   @override
-  Future<SubtitleTrack> prepareSubtitle(SubtitleTrack track) async => track;
+  Future<SubtitleTrack> prepareSubtitle(
+    SubtitleTrack track, {
+    int? season,
+    int? episode,
+  }) async => track;
 
   @override
   Future<bool> hasOnlineSubtitleSearch() async => false;

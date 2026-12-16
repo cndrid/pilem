@@ -11,6 +11,8 @@ import '../data/repositories.dart';
 import '../design/pilem_theme.dart';
 import '../models/audio_preferences.dart';
 import '../models/subtitle_style.dart';
+import '../services/pusatfilm_client.dart';
+import '../services/samehadaku_client.dart';
 import '../services/subsource_client.dart';
 import '../widgets/subtitle_settings_panel.dart';
 
@@ -145,6 +147,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
   /// controller yang sudah di-dispose (crash "used after being disposed").
   final _downloadDirController = TextEditingController();
   final _subSourceKeyController = TextEditingController();
+  final _pusatFilmBaseUrlController = TextEditingController();
+  final _samehadakuBaseUrlController = TextEditingController();
 
   @override
   void initState() {
@@ -158,6 +162,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
     _tabController.dispose();
     _downloadDirController.dispose();
     _subSourceKeyController.dispose();
+    _pusatFilmBaseUrlController.dispose();
+    _samehadakuBaseUrlController.dispose();
     super.dispose();
   }
 
@@ -182,6 +188,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
       autoUpdate: await settings.getBool('auto_update', defaultValue: true),
       activeTheme: await settings.activeTheme,
       subSourceApiKey: await settings.getString(subSourceApiKeySettingKey) ?? '',
+      pusatFilmBaseUrl:
+          await settings.getString(pusatFilmBaseUrlSettingKey) ?? '',
+      samehadakuBaseUrl:
+          await settings.getString(samehadakuBaseUrlSettingKey) ?? '',
       preferredAudioLanguage: ref.read(preferredAudioLanguageProvider),
       providers: providers,
     );
@@ -327,9 +337,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 const Text(
-                  'Dipakai sebagai fallback subtitle publik (subsource.net) '
-                  'bila judul tidak punya subtitle di MovieBox. Kosongkan untuk '
-                  'menonaktifkan.',
+                  'Dipakai pada menu Unduh Subtitle di dalam pemutar '
+                  '(subsource.net) agar pengguna dapat mencari dan memilih '
+                  'subtitle secara manual. Kosongkan untuk menonaktifkan.',
                   style: TextStyle(fontSize: 13, color: PilemColors.textMuted),
                 ),
                 const SizedBox(height: 12),
@@ -374,15 +384,142 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
               ? 'SubSource API Key dihapus'
               : 'SubSource API Key disimpan',
           saved.isEmpty
-              ? 'Fallback subtitle SubSource dinonaktifkan.'
-              : 'Fallback subtitle SubSource aktif untuk film/serial tanpa subtitle.',
+              ? 'Pencarian SubSource dinonaktifkan.'
+              : 'Siap dipakai lewat menu Unduh Subtitle di pemutar.',
         );
     _reload();
   }
 
   /// Provider M1 (Dramachi, BDIX, Addons): belum tersedia di M0.
   static bool _isM1Provider(String providerKey) {
-    return providerKey != 'moviebox' && providerKey != '4khdhub';
+    return providerKey != 'pusatfilm21' &&
+        providerKey != 'samehadaku' &&
+        providerKey != 'moviebox' &&
+        providerKey != '4khdhub';
+  }
+
+  Future<void> _editProviderBaseUrl({
+    required String providerName,
+    required String settingKey,
+    required String currentUrl,
+    required String defaultUrl,
+    required TextEditingController controller,
+    required String fieldKey,
+    required String saveKey,
+  }) async {
+    controller.text = normalizePusatFilmBaseUrl(currentUrl) ?? defaultUrl;
+    String? errorText;
+
+    void submit(BuildContext dialogContext, StateSetter setDialogState) {
+      final raw = controller.text.trim();
+      if (raw.isEmpty) {
+        Navigator.of(dialogContext).pop('');
+        return;
+      }
+      final normalized = normalizePusatFilmBaseUrl(raw);
+      if (normalized == null) {
+        setDialogState(
+          () => errorText =
+              'Alamat tidak valid. Gunakan format https://domain-anda.com',
+        );
+        return;
+      }
+      Navigator.of(dialogContext).pop(normalized);
+    }
+
+    final saved = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            return AlertDialog(
+              title: Text('Domain $providerName'),
+              content: SizedBox(
+                width: 480,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      'Ganti alamat dasar bila domain $providerName berubah. '
+                      'Kosongkan untuk kembali ke default ($defaultUrl).',
+                      style: const TextStyle(
+                        fontSize: 13,
+                        color: PilemColors.textMuted,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      key: ValueKey(fieldKey),
+                      controller: controller,
+                      autofocus: true,
+                      style: const TextStyle(color: PilemColors.text),
+                      decoration: InputDecoration(
+                        hintText: defaultUrl,
+                        errorText: errorText,
+                      ),
+                      onSubmitted: (_) => submit(dialogContext, setDialogState),
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  child: const Text('Batal'),
+                ),
+                ElevatedButton(
+                  key: ValueKey(saveKey),
+                  onPressed: () => submit(dialogContext, setDialogState),
+                  child: const Text('Simpan'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+    if (saved == null || !mounted) return;
+    await ref.read(settingsRepositoryProvider).setString(settingKey, saved);
+    final cache = ref.read(cacheRepositoryProvider);
+    await cache.purgeNamespace('search');
+    await cache.purgeNamespace('homepage');
+    await cache.purgeNamespace('details');
+    if (!mounted) return;
+    final activeDomain = saved.isEmpty ? defaultUrl : saved;
+    ref
+        .read(toastProvider.notifier)
+        .showSuccess(
+          saved.isEmpty
+              ? 'Domain $providerName direset ke default'
+              : 'Domain $providerName disimpan',
+          'Alamat aktif: $activeDomain',
+        );
+    _reload();
+  }
+
+  Future<void> _editPusatFilmBaseUrl(String currentUrl) {
+    return _editProviderBaseUrl(
+      providerName: 'PusatFilm21',
+      settingKey: pusatFilmBaseUrlSettingKey,
+      currentUrl: effectivePusatFilmBaseUrl(currentUrl),
+      defaultUrl: defaultPusatFilmBaseUrl,
+      controller: _pusatFilmBaseUrlController,
+      fieldKey: 'pusatfilm-domain-field',
+      saveKey: 'pusatfilm-domain-save-btn',
+    );
+  }
+
+  Future<void> _editSamehadakuBaseUrl(String currentUrl) {
+    return _editProviderBaseUrl(
+      providerName: 'Samehadaku',
+      settingKey: samehadakuBaseUrlSettingKey,
+      currentUrl: effectiveSamehadakuBaseUrl(currentUrl),
+      defaultUrl: defaultSamehadakuBaseUrl,
+      controller: _samehadakuBaseUrlController,
+      fieldKey: 'samehadaku-domain-field',
+      saveKey: 'samehadaku-domain-save-btn',
+    );
   }
 
   Future<void> _setProviderEnabled(ProviderRow row, bool enabled) async {
@@ -649,7 +786,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                       ),
                       _ProvidersTab(
                         providers: data.providers,
+                        pusatFilmBaseUrl: data.pusatFilmBaseUrl,
+                        samehadakuBaseUrl: data.samehadakuBaseUrl,
                         onToggleProvider: _setProviderEnabled,
+                        onEditPusatFilmBaseUrl: () =>
+                            _editPusatFilmBaseUrl(data.pusatFilmBaseUrl),
+                        onEditSamehadakuBaseUrl: () =>
+                            _editSamehadakuBaseUrl(data.samehadakuBaseUrl),
                       ),
                       Column(
                         children: [
@@ -694,6 +837,8 @@ class _SettingsData {
     required this.autoUpdate,
     required this.activeTheme,
     required this.subSourceApiKey,
+    required this.pusatFilmBaseUrl,
+    required this.samehadakuBaseUrl,
     required this.preferredAudioLanguage,
     required this.providers,
   });
@@ -702,6 +847,8 @@ class _SettingsData {
   final bool autoUpdate;
   final String activeTheme;
   final String subSourceApiKey;
+  final String pusatFilmBaseUrl;
+  final String samehadakuBaseUrl;
   final String preferredAudioLanguage;
   final List<ProviderRow> providers;
 }
@@ -747,8 +894,8 @@ class _SubSourceApiKeyBanner extends StatelessWidget {
                 ),
                 Text(
                   hasKey
-                      ? 'Tersimpan — fallback subtitle publik SubSource aktif.'
-                      : 'Belum diatur — opsional untuk subtitle cadangan subsource.net.',
+                      ? 'Tersimpan — siap dipakai lewat menu Unduh Subtitle di pemutar.'
+                      : 'Belum diatur — opsional untuk menu Unduh Subtitle (subsource.net) di pemutar.',
                   style: const TextStyle(
                     fontSize: 12,
                     color: PilemColors.textMuted,
@@ -898,11 +1045,19 @@ class _GeneralTab extends StatelessWidget {
 class _ProvidersTab extends StatelessWidget {
   const _ProvidersTab({
     required this.providers,
+    required this.pusatFilmBaseUrl,
+    required this.samehadakuBaseUrl,
     required this.onToggleProvider,
+    required this.onEditPusatFilmBaseUrl,
+    required this.onEditSamehadakuBaseUrl,
   });
 
   final List<ProviderRow> providers;
+  final String pusatFilmBaseUrl;
+  final String samehadakuBaseUrl;
   final void Function(ProviderRow row, bool enabled) onToggleProvider;
+  final VoidCallback onEditPusatFilmBaseUrl;
+  final VoidCallback onEditSamehadakuBaseUrl;
 
   @override
   Widget build(BuildContext context) {
@@ -912,8 +1067,8 @@ class _ProvidersTab extends StatelessWidget {
       children: [
         Text(
           '$activeCount dari ${providers.length} sumber aktif. '
-          'Film Indonesia otomatis memakai MovieBox (default 480p penuh), '
-          'film luar memakai 4KHDHub.',
+          'Film Indonesia otomatis memakai PusatFilm21 (cadangan MovieBox), '
+          'anime memakai Samehadaku, film luar memakai 4KHDHub.',
           style: const TextStyle(fontSize: 14, color: PilemColors.textMuted),
         ),
         const SizedBox(height: 12),
@@ -930,12 +1085,28 @@ class _ProvidersTab extends StatelessWidget {
                 label: row.displayName,
                 description: isM1
                     ? 'Tersedia di M1 — belum bisa dipakai.'
-                    : _providerDescription(row.providerKey),
+                    : _providerDescription(
+                        row.providerKey,
+                        pusatFilmBaseUrl: pusatFilmBaseUrl,
+                        samehadakuBaseUrl: samehadakuBaseUrl,
+                      ),
                 trailing: Wrap(
                   crossAxisAlignment: WrapCrossAlignment.center,
                   spacing: 8,
                   runSpacing: 6,
                   children: [
+                    if (row.providerKey == 'pusatfilm21')
+                      OutlinedButton(
+                        key: const ValueKey('pusatfilm-domain-btn'),
+                        onPressed: onEditPusatFilmBaseUrl,
+                        child: const Text('Domain'),
+                      ),
+                    if (row.providerKey == 'samehadaku')
+                      OutlinedButton(
+                        key: const ValueKey('samehadaku-domain-btn'),
+                        onPressed: onEditSamehadakuBaseUrl,
+                        child: const Text('Domain'),
+                      ),
                     if (isM1)
                       Container(
                         padding: const EdgeInsets.symmetric(
@@ -981,10 +1152,20 @@ class _ProvidersTab extends StatelessWidget {
     );
   }
 
-  static String _providerDescription(String providerKey) {
+  static String _providerDescription(
+    String providerKey, {
+    String? pusatFilmBaseUrl,
+    String? samehadakuBaseUrl,
+  }) {
     return switch (providerKey) {
+      'pusatfilm21' =>
+        'Film Indonesia (Hydrax / Streamtape). Domain: '
+            '${effectivePusatFilmBaseUrl(pusatFilmBaseUrl)}',
+      'samehadaku' =>
+        'Film & serial anime saja (PixelDrain / Blogger, sub Indo). Domain: '
+            '${effectiveSamehadakuBaseUrl(samehadakuBaseUrl)}',
       'moviebox' =>
-        'Film & serial Indonesia (default 480p penuh) + subtitle Indonesia.',
+        'Cadangan film/serial Indonesia (default 480p penuh) + subtitle Indonesia.',
       '4khdhub' => 'Film & serial luar negeri (kualitas 1080p/4K penuh).',
       'dramachi' => 'Drama Asia.',
       'bdix_circleftp' => 'Mirror lokal BDIX.',

@@ -137,16 +137,20 @@ void main() {
   });
 
   group('Seed onCreate', () {
-    test('6 provider dengan status aktif benar', () async {
+    test('8 provider dengan status aktif benar', () async {
       final rows = await (db.select(
         db.providers,
       )..orderBy([(t) => OrderingTerm.asc(t.sortOrder)])).get();
-      expect(rows.length, 6);
-      expect(rows[0].providerKey, 'moviebox');
+      expect(rows.length, 8);
+      expect(rows[0].providerKey, 'pusatfilm21');
       expect(rows[0].enabled, isTrue);
       expect(rows[1].providerKey, '4khdhub');
       expect(rows[1].enabled, isTrue);
-      for (final row in rows.sublist(2)) {
+      expect(rows[2].providerKey, 'samehadaku');
+      expect(rows[2].enabled, isTrue);
+      expect(rows[3].providerKey, 'moviebox');
+      expect(rows[3].enabled, isTrue);
+      for (final row in rows.sublist(4)) {
         expect(row.enabled, isFalse, reason: row.providerKey);
       }
     });
@@ -502,17 +506,31 @@ void main() {
         final versionRows = await migrated
             .customSelect('PRAGMA user_version')
             .get();
-        expect(versionRows.single.read<int>('user_version'), 3);
+        expect(versionRows.single.read<int>('user_version'), 5);
 
-        final providerRows = await migrated.select(migrated.providers).get();
+        final providerRows = await (migrated.select(
+          migrated.providers,
+        )..orderBy([(t) => OrderingTerm.asc(t.sortOrder)])).get();
         expect(providerRows.any((r) => r.providerKey == 'idlix'), isFalse);
 
+        final pusatFilm = providerRows.firstWhere(
+          (r) => r.providerKey == 'pusatfilm21',
+        );
+        final samehadaku = providerRows.firstWhere(
+          (r) => r.providerKey == 'samehadaku',
+        );
         final moviebox = providerRows.firstWhere(
           (r) => r.providerKey == 'moviebox',
         );
         final fourK = providerRows.firstWhere(
           (r) => r.providerKey == '4khdhub',
         );
+        expect(pusatFilm.enabled, isTrue);
+        expect(pusatFilm.sortOrder, 0);
+        expect(fourK.sortOrder, 1);
+        expect(samehadaku.enabled, isTrue);
+        expect(samehadaku.sortOrder, 2);
+        expect(moviebox.sortOrder, 3);
         expect(moviebox.enabled, isTrue);
         expect(moviebox.lastError, isNull);
         expect(fourK.enabled, isTrue);
@@ -523,6 +541,72 @@ void main() {
           await settingsRepo.getString('subtitle_style'),
           '{"fontSize":24.0}',
         );
+      },
+    );
+
+    test(
+      'upgrade dari user_version 3 menambahkan pusatfilm21 & samehadaku tanpa menghapus riwayat',
+      () async {
+        final tempDir = Directory.systemTemp.createTempSync('pilem_mig3_');
+        addTearDown(() => tempDir.deleteSync(recursive: true));
+        final dbFile = File('${tempDir.path}/pilem_v3.sqlite');
+
+        final initial = AppDatabase.forTest(NativeDatabase(dbFile));
+        await initial.customSelect('SELECT 1').get();
+        await (initial.delete(
+          initial.providers,
+        )..where((t) => t.providerKey.isIn(const ['pusatfilm21', 'samehadaku']))).go();
+        await initial.customStatement('PRAGMA user_version = 3');
+        await initial.close();
+
+        final migrated = AppDatabase.forTest(NativeDatabase(dbFile));
+        addTearDown(migrated.close);
+
+        final versionRows = await migrated
+            .customSelect('PRAGMA user_version')
+            .get();
+        expect(versionRows.single.read<int>('user_version'), 5);
+
+        final providerRows = await migrated.select(migrated.providers).get();
+        final pf = providerRows.firstWhere((r) => r.providerKey == 'pusatfilm21');
+        final sh = providerRows.firstWhere((r) => r.providerKey == 'samehadaku');
+        expect(pf.displayName, 'PusatFilm21');
+        expect(pf.enabled, isTrue);
+        expect(pf.sortOrder, 0);
+        expect(sh.displayName, 'Samehadaku');
+        expect(sh.enabled, isTrue);
+        expect(sh.sortOrder, 2);
+      },
+    );
+
+    test(
+      'upgrade dari user_version 4 menambahkan samehadaku tanpa menghapus pengaturan',
+      () async {
+        final tempDir = Directory.systemTemp.createTempSync('pilem_mig4_');
+        addTearDown(() => tempDir.deleteSync(recursive: true));
+        final dbFile = File('${tempDir.path}/pilem_v4.sqlite');
+
+        final initial = AppDatabase.forTest(NativeDatabase(dbFile));
+        await initial.customSelect('SELECT 1').get();
+        await (initial.delete(
+          initial.providers,
+        )..where((t) => t.providerKey.equals('samehadaku'))).go();
+        await initial.customStatement('PRAGMA user_version = 4');
+        await initial.close();
+
+        final migrated = AppDatabase.forTest(NativeDatabase(dbFile));
+        addTearDown(migrated.close);
+
+        final versionRows = await migrated
+            .customSelect('PRAGMA user_version')
+            .get();
+        expect(versionRows.single.read<int>('user_version'), 5);
+
+        final providerRows = await migrated.select(migrated.providers).get();
+        final sh = providerRows.firstWhere((r) => r.providerKey == 'samehadaku');
+        expect(sh.displayName, 'Samehadaku');
+        expect(sh.enabled, isTrue);
+        expect(sh.sortOrder, 2);
       },
     );
   });

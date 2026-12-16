@@ -16,6 +16,8 @@ import 'package:pilem/models/subtitle_style.dart';
 import 'package:pilem/screens/favorites_screen.dart';
 import 'package:pilem/screens/history_screen.dart';
 import 'package:pilem/screens/settings_screen.dart';
+import 'package:pilem/services/pusatfilm_client.dart';
+import 'package:pilem/services/samehadaku_client.dart';
 import 'package:pilem/services/subsource_client.dart';
 import 'package:pilem/widgets/command_palette.dart';
 import 'package:sqlite3/open.dart';
@@ -377,13 +379,78 @@ void main() {
 
       expect(find.text('Utama'), findsNothing);
       expect(find.text('Jadikan utama'), findsNothing);
+      expect(find.text('PusatFilm21'), findsOneWidget);
+      expect(find.text('Samehadaku'), findsOneWidget);
       expect(find.text('MovieBox'), findsOneWidget);
       expect(find.text('4KHDHub'), findsOneWidget);
       expect(
-        find.textContaining('Film Indonesia otomatis memakai MovieBox'),
+        find.textContaining('anime memakai Samehadaku'),
         findsOneWidget,
       );
     });
+
+    testWidgets(
+      'tab Sumber Konten: atur domain PusatFilm21 & Samehadaku tersimpan ke SettingsRepository',
+      (tester) async {
+        final container = await pumpScreen(
+          tester,
+          SettingsScreen(checkForUpdates: neverCalled),
+        );
+
+        await tester.tap(find.text('Sumber Konten'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const ValueKey('pusatfilm-domain-btn')));
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const ValueKey('pusatfilm-domain-field')),
+          'new3.pusatfilm21info.com/',
+        );
+        await tester.tap(
+          find.byKey(const ValueKey('pusatfilm-domain-save-btn')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          await settingsRepo.getString(pusatFilmBaseUrlSettingKey),
+          'https://new3.pusatfilm21info.com',
+        );
+        expect(
+          find.textContaining('https://new3.pusatfilm21info.com'),
+          findsOneWidget,
+        );
+        expect(
+          container.read(toastProvider).last.title,
+          'Domain PusatFilm21 disimpan',
+        );
+
+        await tester.tap(find.byKey(const ValueKey('samehadaku-domain-btn')));
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const ValueKey('samehadaku-domain-field')),
+          'samehadaku.care/',
+        );
+        await tester.tap(
+          find.byKey(const ValueKey('samehadaku-domain-save-btn')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          await settingsRepo.getString(samehadakuBaseUrlSettingKey),
+          'https://samehadaku.care',
+        );
+        expect(
+          find.textContaining('https://samehadaku.care'),
+          findsOneWidget,
+        );
+        expect(
+          container.read(toastProvider).last.title,
+          'Domain Samehadaku disimpan',
+        );
+      },
+    );
 
     testWidgets(
       'tab Subtitle: kustom warna, bold, persistensi DB, dan reset default',

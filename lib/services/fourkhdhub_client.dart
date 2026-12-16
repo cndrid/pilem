@@ -110,6 +110,14 @@ class FourKHdHubClient {
   DateTime? _cachedPageAt;
   String? _cachedPageHtml;
 
+  // Cache hasil resolveRelease di memori selama 5 menit agar klik Putar ulang cepat.
+  static const Duration _resolveCacheTtl = Duration(minutes: 5);
+  final Map<String, ({FourKResolved resolved, DateTime expiresAt})>
+  _resolveCache = {};
+
+  /// Bersihkan cache hasil resolve mirror (dipakai saat refresh stream).
+  void clearResolveCache() => _resolveCache.clear();
+
   // -- HTTP ---------------------------------------------------------------
 
   ProviderException _toProviderException(Object e) {
@@ -276,14 +284,15 @@ class FourKHdHubClient {
 
   // -- resolve mirror -----------------------------------------------------
 
-  /// Resolve satu rilis menjadi URL putar final: semua mirror di-resolve
-  /// paralel (timeout 7 dtk/mirror), kandidat dinilai, lalu di-preflight
-  /// (maks. 6 kandidat). Kandidat seekable pertama dengan skor ≤ 1
-  /// langsung dipakai; bila tidak ada, fallback terbaik (seekable dulu,
-  /// lalu skor terkecil).
+  /// Resolve satu rilis menjadi URL putar final: semua mirror dan kandidat
+  /// terbaiknya di-resolve & di-preflight secara paralel (timeout 7 dtk/mirror,
+  /// maks. 3 kandidat/mirror, total maks. 8 kandidat). Kandidat seekable
+  /// pertama dengan skor ≤ 1 langsung menang tanpa menunggu mirror lambat;
+  /// hasil di-cache 5 menit kecuali [bypassCache] true.
   Future<FourKResolved> resolveRelease(
     Release release, {
     bool forDownload = false,
+    bool bypassCache = false,
   }) async {
     if (release.provider != '4khdhub') {
       throw const ProviderException(
@@ -291,41 +300,29 @@ class FourKHdHubClient {
         userMessage: 'Rilis ini bukan dari 4KHDHub.',
       );
     }
-    final referer = baseUrl;
-    final resolveFutures = release.mirrors.map((mirror) {
-      return _resolveMirror(mirror, forDownload)
-          .timeout(
-            const Duration(seconds: 7),
-            onTimeout: () => throw const ProviderException(
-              providerKey: '4khdhub',
-              userMessage: 'Mirror 4KHDHub kehabisan waktu.',
-            ),
-          )
-          .then<List<_Candidate>?>(_ok)
-          .catchError((_) => null);
-    }).toList();
-    final resolvedLists = await Future.wait(resolveFutures);
-
-    final candidates = <_Candidate>[];
-    for (final list in resolvedLists) {
-      if (list == null) continue;
-      final sorted = List<_Candidate>.from(list)
-        ..sort((a, b) => a.score.compareTo(b.score));
-      candidates.addAll(sorted);
+    final cacheKey =
+        '$forDownload|${release.mirrors.map((m) => m.resolverUrl).join(',')}';
+    if (!bypassCache) {
+      final cached = _resolveCache[cacheKey];
+      if (cached != null) {
+        if (cached.expiresAt.isAfter(DateTime.now())) {
+          return cached.resolved;
+        }
+        _resolveCache.remove(cacheKey);
+      }
     }
-    candidates.sort((a, b) => a.score.compareTo(b.score));
 
+    final referer = baseUrl;
     final seen = <String>{};
     var spawned = 0;
     final fallbacks = <_Candidate>[];
     final fallbackSeekable = <bool>[];
-    for (final candidate in candidates) {
-      if (spawned >= 6 || !seen.add(candidate.url)) continue;
-      spawned++;
+    final winner = Completer<FourKResolved>();
+
+    Future<void> probeCandidate(_Candidate candidate) async {
+      if (winner.isCompleted) return;
       final headers = Map<String, String>.from(candidate.headers);
-      if (!headers.keys.any(
-        (k) => k.toLowerCase() == 'referer',
-      )) {
+      if (!headers.keys.any((k) => k.toLowerCase() == 'referer')) {
         headers['Referer'] = referer;
       }
       if (!headers.keys.any((k) => k.toLowerCase() == 'user-agent')) {
@@ -335,7 +332,7 @@ class FourKHdHubClient {
         candidate.url,
         headers,
       ).then<(String, bool)?>(_ok).catchError((_) => null);
-      if (preflight == null) continue;
+      if (preflight == null || winner.isCompleted) return;
       final (playableUrl, isSeekable) = preflight;
       final resolvedScore = min(
         candidate.score,
@@ -346,11 +343,19 @@ class FourKHdHubClient {
         ),
       );
       if (isSeekable && resolvedScore <= 1) {
-        return FourKResolved(
+        final resolved = FourKResolved(
           url: playableUrl,
           headers: headers,
           label: candidate.label,
         );
+        if (!winner.isCompleted) {
+          _resolveCache[cacheKey] = (
+            resolved: resolved,
+            expiresAt: DateTime.now().add(_resolveCacheTtl),
+          );
+          winner.complete(resolved);
+        }
+        return;
       }
       fallbacks.add(
         _Candidate(
@@ -363,7 +368,42 @@ class FourKHdHubClient {
       fallbackSeekable.add(isSeekable);
     }
 
-    if (spawned == 0) {
+    final mirrorTasks = release.mirrors.map((mirror) async {
+      final list = await _resolveMirror(mirror, forDownload)
+          .timeout(
+            const Duration(seconds: 7),
+            onTimeout: () => throw const ProviderException(
+              providerKey: '4khdhub',
+              userMessage: 'Mirror 4KHDHub kehabisan waktu.',
+            ),
+          )
+          .then<List<_Candidate>?>(_ok)
+          .catchError((_) => null);
+      if (list == null || winner.isCompleted) return;
+      final sorted = List<_Candidate>.from(list)
+        ..sort((a, b) => a.score.compareTo(b.score));
+      final probeFutures = <Future<void>>[];
+      var perMirror = 0;
+      for (final candidate in sorted) {
+        if (perMirror >= 3 || spawned >= 8 || winner.isCompleted) break;
+        if (!seen.add(candidate.url)) continue;
+        perMirror++;
+        spawned++;
+        probeFutures.add(probeCandidate(candidate));
+      }
+      if (probeFutures.isNotEmpty) {
+        await Future.wait(probeFutures);
+      }
+    }).toList();
+
+    final allDone = Future.wait(mirrorTasks).then((_) => null);
+    await Future.any<void>([winner.future.then((_) {}), allDone]);
+
+    if (winner.isCompleted) {
+      return winner.future;
+    }
+
+    if (fallbacks.isEmpty) {
       throw const ProviderException(
         providerKey: '4khdhub',
         userMessage: 'Tidak ada mirror 4KHDHub yang bisa diputar.',
@@ -376,18 +416,17 @@ class FourKHdHubClient {
         }
         return fallbacks[a].score.compareTo(fallbacks[b].score);
       });
-    if (order.isEmpty) {
-      throw const ProviderException(
-        providerKey: '4khdhub',
-        userMessage: 'Tidak ada mirror 4KHDHub yang bisa diputar.',
-      );
-    }
     final best = fallbacks[order.first];
-    return FourKResolved(
+    final resolved = FourKResolved(
       url: best.url,
       headers: best.headers,
       label: best.label,
     );
+    _resolveCache[cacheKey] = (
+      resolved: resolved,
+      expiresAt: DateTime.now().add(_resolveCacheTtl),
+    );
+    return resolved;
   }
 
   static T? _ok<T>(T value) => value;
