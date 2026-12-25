@@ -463,6 +463,70 @@
       @media (prefers-reduced-motion: reduce) {
         .dl-badge { transition: none; }
       }
+
+      /* ---------- Halaman legal (#ketentuan, #privasi, #dmca) ---------- */
+      .legal-view {
+        display: none;
+        margin: var(--gutter);
+        border-radius: clamp(20px, 3vw, 36px);
+        padding: clamp(104px, 12vw, 140px) clamp(22px, 6.5vw, 104px) clamp(52px, 7vw, 88px);
+        position: relative; overflow: hidden;
+      }
+      .legal-view.jewel { background: linear-gradient(150deg, var(--jewel) 0%, var(--jewel-2) 78%); }
+      .legal-view.teal { background: linear-gradient(155deg, var(--teal) 0%, #041f1c 80%); }
+      .legal-view.charcoal { background: linear-gradient(160deg, #1a2422 0%, var(--charcoal) 75%); }
+      body.legal-open .panel,
+      body.legal-open .words,
+      body.legal-open footer { display: none !important; }
+      body.legal-open .legal-view.active { display: block; animation: legal-in 0.55s cubic-bezier(0.22, 1, 0.36, 1) both; }
+      @keyframes legal-in { from { opacity: 0; transform: translateY(26px); } to { opacity: 1; transform: none; } }
+      .legal-in { max-width: 800px; margin-inline: auto; position: relative; z-index: 1; }
+      .legal-back { min-height: 46px; padding: 11px 22px; font-size: 14px; margin-bottom: 44px; }
+      .legal-back svg { flex: none; }
+      .legal-view h1 { font-size: clamp(2.15rem, 6vw, 4.4rem); }
+      .legal-meta {
+        display: flex; flex-wrap: wrap; gap: 8px 28px;
+        margin-top: 30px; padding: 18px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line);
+        font-size: 13px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3);
+      }
+      .legal-meta b { color: var(--ink); }
+      .legal-lede { color: var(--ink-2); font-size: 16.5px; margin: 32px 0 0; }
+      .legal-body h3 {
+        font-family: var(--display); font-size: 19px; font-weight: 800; letter-spacing: 0.01em;
+        margin: 42px 0 10px; color: var(--ink);
+      }
+      .legal-body h3 .no { color: var(--accent); margin-right: 12px; }
+      .legal-body p, .legal-body li { color: var(--ink-2); font-size: 15.5px; }
+      .legal-body p { margin: 0 0 14px; }
+      .legal-body ul { margin: 0 0 14px; padding-left: 22px; }
+      .legal-body li { margin-bottom: 8px; }
+      .legal-body li::marker { color: var(--accent); }
+      .legal-body a { color: var(--accent); font-weight: 700; text-decoration: none; overflow-wrap: anywhere; }
+      .legal-body a:hover { text-decoration: underline; }
+      .legal-contact {
+        margin-top: 48px; border: 1px solid rgba(25, 197, 125, 0.45); border-radius: 18px;
+        background: rgba(10, 15, 13, 0.35); padding: clamp(24px, 4vw, 36px);
+      }
+      .legal-contact h3 { margin-top: 0; }
+      .legal-contact p:last-child { margin-bottom: 0; }
+      .legal-nav {
+        display: flex; flex-wrap: wrap; gap: 12px; margin-top: 44px; padding-top: 30px;
+        border-top: 1px solid var(--line);
+      }
+      .legal-nav .btn { min-height: 48px; padding: 12px 24px; font-size: 14px; }
+      /* Judul legal tidak ikut mask reveal headline landing page */
+      html.js-anim .legal-view .line-in { transform: none !important; transition: none !important; }
+      html.js-anim .legal-view .eyebrow::before { transform: scaleX(1); }
+      @media (max-width: 680px) {
+        .legal-view { padding: 96px 20px 44px; }
+        .legal-back { margin-bottom: 34px; }
+        .legal-lede { font-size: 15.5px; }
+        .legal-body p, .legal-body li { font-size: 15px; }
+        .legal-nav .btn { flex: 1 1 100%; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        body.legal-open .legal-view.active { animation: none; }
+      }
     </style>
     <script>
       /* Deteksi perangkat sebelum render agar tombol download yang kompatibel
@@ -760,6 +824,263 @@
       </div>
     </section>
 
+    <!-- ================= KETENTUAN LAYANAN ================= -->
+    <section class="legal-view jewel" id="legal-ketentuan" aria-label="Ketentuan Layanan Pilem">
+      <div class="legal-in">
+        <a class="btn btn-dark legal-back" href="#atas">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+          Kembali ke Beranda
+        </a>
+        <p class="eyebrow">Legal</p>
+        <h1>Ketentuan<br /><em>Layanan</em></h1>
+        <div class="legal-meta">
+          <span>Berlaku sejak <b>25 Desember 2026</b></span>
+          <span>Aplikasi <b>Pilem</b></span>
+        </div>
+        <p class="legal-lede">
+          Ketentuan ini mengatur penggunaan aplikasi Pilem. Dengan mengunduh, memasang,
+          atau menggunakan Pilem, kamu dianggap menyetujui ketentuan di bawah ini.
+          Kalau kamu tidak setuju, jangan gunakan aplikasinya.
+        </p>
+        <div class="legal-body">
+          <h3><span class="no">01</span>Tentang Pilem</h3>
+          <p>
+            Pilem adalah aplikasi pemutar film, serial, dan anime yang gratis untuk
+            Android dan Windows, dibuat oleh Chandra Wirawan. Pilem membantu kamu
+            mencari, menonton, dan mendownload tontonan dari perangkatmu sendiri,
+            tanpa akun dan tanpa iklan.
+          </p>
+          <h3><span class="no">02</span>Konten berasal dari pihak ketiga</h3>
+          <p>
+            Pilem tidak menyimpan, mengunggah, atau menghosting file film, serial,
+            atau anime apa pun. Katalog, poster, subtitle, dan stream yang tampil di
+            dalam aplikasi berasal dari layanan pihak ketiga. Pilem hanya menampilkan
+            tautan dan metadata dari layanan-layanan tersebut, dan tidak memiliki
+            kendali atas isi, ketersediaan, maupun kebijakan mereka.
+          </p>
+          <h3><span class="no">03</span>Tanggung jawab pengguna</h3>
+          <p>
+            Kamu bertanggung jawab penuh atas penggunaan Pilem di perangkatmu,
+            termasuk memastikan penggunaan tersebut sesuai dengan hukum dan peraturan
+            yang berlaku di wilayahmu. Apabila menonton atau mendownload konten
+            tertentu dilarang di wilayahmu, jangan lakukan itu melalui Pilem.
+          </p>
+          <h3><span class="no">04</span>Penggunaan yang dilarang</h3>
+          <ul>
+            <li>Menyalahgunakan aplikasi untuk tujuan yang melanggar hukum.</li>
+            <li>Mendistribusikan ulang Pilem, atau memodifikasinya, untuk tujuan komersial tanpa izin tertulis dari pembuatnya.</li>
+            <li>Mengganggu, merusak, atau membebani layanan Pilem maupun layanan pihak ketiga yang terhubung dengannya.</li>
+            <li>Menggunakan Pilem untuk melanggar hak kekayaan intelektual pihak lain.</li>
+          </ul>
+          <h3><span class="no">05</span>Ketersediaan konten dan fitur</h3>
+          <p>
+            Ketersediaan konten, kualitas stream, subtitle, dan fitur tidak dijamin.
+            Judul dapat hilang, berubah, atau berhenti tersedia sewaktu-waktu mengikuti
+            layanan pihak ketiga yang menyediakannya, dan fitur aplikasi dapat
+            ditambah, diubah, atau dihentikan tanpa pemberitahuan sebelumnya.
+          </p>
+          <h3><span class="no">06</span>Disediakan apa adanya</h3>
+          <p>
+            Pilem disediakan “apa adanya” dan “sebagaimana tersedia”, tanpa jaminan
+            dalam bentuk apa pun, baik tersurat maupun tersirat — termasuk jaminan
+            bahwa aplikasi akan selalu berjalan tanpa gangguan, bebas dari kesalahan,
+            atau cocok untuk tujuan tertentu.
+          </p>
+          <h3><span class="no">07</span>Batas tanggung jawab</h3>
+          <p>
+            Sejauh diizinkan oleh hukum yang berlaku, pembuat Pilem tidak bertanggung
+            jawab atas kerugian langsung maupun tidak langsung yang timbul dari
+            penggunaan atau ketidakmampuan menggunakan aplikasi, termasuk yang
+            berkaitan dengan konten, stream, atau layanan pihak ketiga. Penggunaan
+            Pilem sepenuhnya menjadi risiko kamu sendiri.
+          </p>
+          <h3><span class="no">08</span>Perubahan ketentuan</h3>
+          <p>
+            Ketentuan ini dapat diperbarui dari waktu ke waktu. Versi terbaru selalu
+            tersedia di halaman ini, dan tanggal berlakunya tercantum di bagian atas.
+            Dengan tetap menggunakan Pilem setelah perubahan diterbitkan, kamu
+            dianggap menyetujui ketentuan yang baru.
+          </p>
+          <div class="legal-contact">
+            <h3><span class="no">09</span>Kontak</h3>
+            <p>
+              Pertanyaan mengenai ketentuan ini dapat dikirim ke
+              <a href="mailto:cndraa.wrwn07@gmail.com">cndraa.wrwn07@gmail.com</a>.
+            </p>
+          </div>
+        </div>
+        <nav class="legal-nav" aria-label="Halaman legal lainnya">
+          <a class="btn btn-light" href="#atas">Kembali ke Beranda</a>
+          <a class="btn btn-dark" href="#privasi">Kebijakan Privasi</a>
+          <a class="btn btn-dark" href="#dmca">DMCA</a>
+        </nav>
+      </div>
+    </section>
+
+    <!-- ================= KEBIJAKAN PRIVASI ================= -->
+    <section class="legal-view teal" id="legal-privasi" aria-label="Kebijakan Privasi Pilem">
+      <div class="legal-in">
+        <a class="btn btn-dark legal-back" href="#atas">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+          Kembali ke Beranda
+        </a>
+        <p class="eyebrow">Legal</p>
+        <h1>Kebijakan<br /><em>Privasi</em></h1>
+        <div class="legal-meta">
+          <span>Berlaku sejak <b>25 Desember 2026</b></span>
+          <span>Aplikasi <b>Pilem</b></span>
+        </div>
+        <p class="legal-lede">
+          Singkatnya: Pilem tidak punya akun, tidak mengumpulkan data pribadimu, dan
+          tidak mengirim riwayat tontonanmu ke mana pun. Halaman ini menjelaskan
+          persisnya bagaimana data ditangani.
+        </p>
+        <div class="legal-body">
+          <h3><span class="no">01</span>Tanpa akun, tanpa pendaftaran</h3>
+          <p>
+            Pilem dapat digunakan langsung tanpa membuat akun dan tanpa pendaftaran.
+            Kamu tidak diminta nama, email, nomor telepon, atau data identitas apa pun
+            untuk mencari dan menonton.
+          </p>
+          <h3><span class="no">02</span>Data yang tidak dikumpulkan</h3>
+          <p>
+            Pilem tidak mengumpulkan nama, email, nomor telepon, lokasi, atau data
+            pribadi lain dari penggunanya. Tidak ada server Pilem yang menerima atau
+            menyimpan data tentang kamu.
+          </p>
+          <h3><span class="no">03</span>Data tersimpan lokal di perangkatmu</h3>
+          <p>
+            Riwayat tontonan, daftar tontonan (watchlist), posisi lanjut nonton,
+            pengaturan aplikasi, dan file hasil download tersimpan lokal di perangkat
+            kamu sendiri. Data tersebut tidak dikirim ke server Pilem dan tidak
+            disinkronkan ke perangkat lain.
+          </p>
+          <h3><span class="no">04</span>Tanpa iklan, pelacakan, dan analitik</h3>
+          <p>
+            Di dalam aplikasi tidak ada iklan, tidak ada pelacakan perilaku pengguna,
+            dan tidak ada analitik pihak ketiga. Apa yang kamu tonton adalah urusanmu
+            sendiri.
+          </p>
+          <h3><span class="no">05</span>Layanan pihak ketiga</h3>
+          <p>
+            Untuk menampilkan katalog, poster, subtitle, dan stream, aplikasi perlu
+            terhubung ke layanan pihak ketiga melalui internet. Seperti koneksi
+            internet biasa, layanan-layanan tersebut dapat melihat alamat IP dan
+            permintaan teknis dari perangkatmu (misalnya judul yang kamu cari atau
+            putar). Penanganan data oleh layanan tersebut tunduk pada kebijakan
+            privasi masing-masing layanan, yang berada di luar kendali Pilem.
+          </p>
+          <h3><span class="no">06</span>Situs ini</h3>
+          <p>
+            Situs landing page Pilem ini tidak memakai cookie pelacakan dan tidak
+            mengumpulkan data pribadi pengunjung.
+          </p>
+          <h3><span class="no">07</span>Menghapus data lokalmu</h3>
+          <p>
+            Karena semua data tersimpan di perangkatmu, kamu memegang kendali penuh.
+            Data lokal dapat dihapus kapan saja dengan menghapus data aplikasi melalui
+            pengaturan perangkat, atau dengan meng-uninstall Pilem.
+          </p>
+          <h3><span class="no">08</span>Perubahan kebijakan</h3>
+          <p>
+            Kebijakan ini dapat diperbarui dari waktu ke waktu. Setiap perubahan
+            diumumkan di halaman ini, dan tanggal berlakunya tercantum di bagian atas.
+          </p>
+          <div class="legal-contact">
+            <h3><span class="no">09</span>Kontak</h3>
+            <p>
+              Pertanyaan mengenai privasi dapat dikirim ke
+              <a href="mailto:cndraa.wrwn07@gmail.com">cndraa.wrwn07@gmail.com</a>.
+            </p>
+          </div>
+        </div>
+        <nav class="legal-nav" aria-label="Halaman legal lainnya">
+          <a class="btn btn-light" href="#atas">Kembali ke Beranda</a>
+          <a class="btn btn-dark" href="#ketentuan">Ketentuan Layanan</a>
+          <a class="btn btn-dark" href="#dmca">DMCA</a>
+        </nav>
+      </div>
+    </section>
+
+    <!-- ================= DMCA ================= -->
+    <section class="legal-view charcoal" id="legal-dmca" aria-label="DMCA dan hak cipta Pilem">
+      <div class="legal-in">
+        <a class="btn btn-dark legal-back" href="#atas">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+          Kembali ke Beranda
+        </a>
+        <p class="eyebrow">Legal</p>
+        <h1>DMCA &amp;<br /><em>Hak Cipta</em></h1>
+        <div class="legal-meta">
+          <span>Berlaku sejak <b>25 Desember 2026</b></span>
+          <span>Aplikasi <b>Pilem</b></span>
+        </div>
+        <p class="legal-lede">
+          Pilem menghormati hak kekayaan intelektual. Halaman ini menjelaskan posisi
+          Pilem terhadap konten yang tampil di aplikasi, dan cara pemegang hak
+          mengirimkan pemberitahuan penghapusan.
+        </p>
+        <div class="legal-body">
+          <h3><span class="no">01</span>Pilem tidak menghosting konten</h3>
+          <p>
+            Pilem tidak menyimpan, mengunggah, atau menghosting file film, serial,
+            atau anime apa pun di server mana pun. Aplikasi ini hanya menampilkan
+            tautan dan metadata (seperti judul, poster, dan sinopsis) yang berasal
+            dari layanan pihak ketiga. File yang diputar atau didownload pengguna
+            berasal langsung dari layanan pihak ketiga tersebut, bukan dari Pilem.
+          </p>
+          <h3><span class="no">02</span>Menghormati hak kekayaan intelektual</h3>
+          <p>
+            Seluruh judul, poster, dan materi lain yang tampil adalah milik pemegang
+            haknya masing-masing. Pilem tidak mengklaim kepemilikan atas konten
+            tersebut dan menindaklanjuti pemberitahuan pelanggaran yang lengkap
+            dengan menonaktifkan akses ke tautan terkait.
+          </p>
+          <h3><span class="no">03</span>Cara mengirim pemberitahuan</h3>
+          <p>
+            Apabila kamu adalah pemegang hak cipta, atau wakil resmi pemegang hak,
+            dan merasa karyamu dilanggar melalui tautan yang tampil di Pilem, kirim
+            pemberitahuan ke
+            <a href="mailto:cndraa.wrwn07@gmail.com">cndraa.wrwn07@gmail.com</a>
+            dengan menyertakan:
+          </p>
+          <ul>
+            <li>Identitas dan informasi kontak kamu (nama, alamat email, dan nomor telepon bila ada).</li>
+            <li>Deskripsi karya berhak cipta yang kamu yakini telah dilanggar.</li>
+            <li>URL atau tautan spesifik yang dipermasalahkan di Pilem, agar dapat kami temukan dan periksa.</li>
+            <li>Pernyataan bahwa kamu beritikad baik meyakini penggunaan materi tersebut tidak diizinkan oleh pemegang hak, wakilnya, atau hukum.</li>
+            <li>Pernyataan bahwa informasi dalam pemberitahuan ini benar, dan bahwa kamu adalah pemegang hak atau berwenang bertindak atas nama pemegang hak, di bawah ancaman hukuman sumpah palsu.</li>
+          </ul>
+          <h3><span class="no">04</span>Tindak lanjut pemberitahuan</h3>
+          <p>
+            Pemberitahuan yang lengkap akan ditindaklanjuti dengan menonaktifkan akses
+            ke tautan terkait di Pilem secepatnya. Pemberitahuan yang tidak lengkap
+            mungkin memerlukan informasi tambahan sebelum dapat diproses. Perlu
+            dicatat, menonaktifkan tautan di Pilem tidak menghapus file dari layanan
+            pihak ketiga yang menghostingnya; untuk penghapusan dari sumbernya,
+            hubungi layanan tersebut secara langsung.
+          </p>
+          <h3><span class="no">05</span>Pelanggar berulang</h3>
+          <p>
+            Pengajuan atau penggunaan berulang yang terbukti melanggar hak cipta dapat
+            diblokir, dan akses ke tautan terkait dapat dinonaktifkan secara permanen.
+          </p>
+          <div class="legal-contact">
+            <h3><span class="no">06</span>Kontak hak cipta</h3>
+            <p>
+              Semua pemberitahuan dan pertanyaan mengenai hak cipta dikirim ke
+              <a href="mailto:cndraa.wrwn07@gmail.com">cndraa.wrwn07@gmail.com</a>.
+            </p>
+          </div>
+        </div>
+        <nav class="legal-nav" aria-label="Halaman legal lainnya">
+          <a class="btn btn-light" href="#atas">Kembali ke Beranda</a>
+          <a class="btn btn-dark" href="#ketentuan">Ketentuan Layanan</a>
+          <a class="btn btn-dark" href="#privasi">Kebijakan Privasi</a>
+        </nav>
+      </div>
+    </section>
+
     <!-- ================= FOOTER ================= -->
     <footer>
       <div class="foot">
@@ -774,6 +1095,9 @@
           <a href="https://github.com/cndrid/pilem" target="_blank" rel="noopener">GitHub</a>
           <a href="https://github.com/cndrid/pilem/releases" target="_blank" rel="noopener">Rilis</a>
           <a href="https://github.com/cndrid/pilem/issues" target="_blank" rel="noopener">Lapor Bug</a>
+          <a href="#ketentuan">Ketentuan Layanan</a>
+          <a href="#privasi">Kebijakan Privasi</a>
+          <a href="#dmca">DMCA</a>
         </nav>
         <small>© 2026 Chandra Wirawan (cndr.id) · Dirilis di bawah Lisensi MIT · Favorit, riwayat, dan hasil download kamu hanya tersimpan di perangkatmu.</small>
       </div>
@@ -944,6 +1268,42 @@
         window.addEventListener("scroll", request, { passive: true });
         window.addEventListener("resize", request);
         update();
+      })();
+    </script>
+    <script>
+      /* Rute halaman legal: #ketentuan, #privasi, #dmca menampilkan tampilan
+         legal terpisah; hash lain kembali ke landing page. */
+      (function () {
+        var titles = {
+          ketentuan: "Ketentuan Layanan — Pilem",
+          privasi: "Kebijakan Privasi — Pilem",
+          dmca: "DMCA & Hak Cipta — Pilem"
+        };
+        var homeTitle = document.title;
+        function route() {
+          var id = (window.location.hash || "").replace(/^#/, "");
+          var views = document.querySelectorAll(".legal-view");
+          if (Object.prototype.hasOwnProperty.call(titles, id)) {
+            views.forEach(function (view) {
+              view.classList.toggle("active", view.id === "legal-" + id);
+            });
+            document.body.classList.add("legal-open");
+            document.title = titles[id];
+            window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+          } else {
+            var wasLegal = document.body.classList.contains("legal-open");
+            document.body.classList.remove("legal-open");
+            views.forEach(function (view) { view.classList.remove("active"); });
+            document.title = homeTitle;
+            if (wasLegal && id) {
+              var target = document.getElementById(id);
+              if (target) target.scrollIntoView({ behavior: "instant" });
+              else window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+            }
+          }
+        }
+        window.addEventListener("hashchange", route);
+        route();
       })();
     </script>
   </body>
