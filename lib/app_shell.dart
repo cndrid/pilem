@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui';
 
 import 'package:material_ui/material_ui.dart' hide Title;
 import 'package:flutter/services.dart';
@@ -20,6 +21,7 @@ import 'screens/favorites_screen.dart';
 import 'screens/help_screen.dart';
 import 'screens/history_screen.dart';
 import 'screens/home_screen.dart';
+import 'screens/library_screen.dart';
 import 'screens/player_screen.dart';
 import 'screens/search_screen.dart';
 import 'screens/settings_screen.dart';
@@ -29,10 +31,13 @@ import 'services/provider_helpers.dart';
 import 'utils/platform_info.dart';
 import 'widgets/command_palette.dart';
 import 'widgets/pilem_motion.dart';
+import 'widgets/poster_card.dart';
 
-/// Layar-layar utama Pilem (navigasi top header & menu Lainnya).
+/// Layar-layar utama Pilem (4 tab utama: Beranda, Cari, Perpustakaan, Pengaturan,
+/// ditambah layar sekunder untuk kompatibilitas perintah `/`).
 enum PilemScreen {
   home,
+  library,
   browse,
   history,
   favorites,
@@ -43,6 +48,7 @@ enum PilemScreen {
   /// Label tampil Bahasa Indonesia.
   String get label => switch (this) {
     PilemScreen.home => 'Beranda',
+    PilemScreen.library => 'Perpustakaan',
     PilemScreen.browse => 'Jelajah',
     PilemScreen.history => 'Riwayat',
     PilemScreen.favorites => 'Favorit',
@@ -54,6 +60,7 @@ enum PilemScreen {
   /// Ikon Material (tanpa emoji sebagai ikon UI).
   IconData get icon => switch (this) {
     PilemScreen.home => Icons.home_outlined,
+    PilemScreen.library => Icons.video_library_outlined,
     PilemScreen.browse => Icons.explore_outlined,
     PilemScreen.history => Icons.history_outlined,
     PilemScreen.favorites => Icons.favorite_outline,
@@ -62,6 +69,25 @@ enum PilemScreen {
     PilemScreen.help => Icons.help_outline,
   };
 }
+
+/// Ukuran poster pilihan pengguna (`'Kecil'`, `'Sedang'`, `'Besar'`).
+class PosterSizeNotifier extends Notifier<String> {
+  @override
+  String build() => 'Sedang';
+
+  void set(String value) => state = value;
+}
+
+final posterSizeProvider = NotifierProvider<PosterSizeNotifier, String>(
+  PosterSizeNotifier.new,
+);
+
+/// Faktor skala lebar poster berdasarkan preferensi ukuran poster.
+double posterWidthScale(String size) => switch (size) {
+  'Kecil' => 0.85,
+  'Besar' => 1.18,
+  _ => 1.0,
+};
 
 /// State navigasi: layar yang sedang aktif.
 class NavigationNotifier extends Notifier<PilemScreen> {
@@ -264,7 +290,11 @@ class _AppShellState extends ConsumerState<AppShell> {
       await ref
           .read(preferredAudioLanguageProvider.notifier)
           .loadFrom(settings);
+      final savedPosterSize = await settings.getString('poster_size');
       if (!mounted) return;
+      if (savedPosterSize != null && savedPosterSize.isNotEmpty) {
+        ref.read(posterSizeProvider.notifier).set(savedPosterSize);
+      }
       if (saved != ref.read(activeProviderProvider)) {
         ref.read(activeProviderProvider.notifier).set(saved);
       }
@@ -590,7 +620,15 @@ class _AppShellState extends ConsumerState<AppShell> {
         onSearchSubmitted: _submitSearch,
         onOpenTypeFilter: (type) => _openSearchScreen(typeFilter: type),
         onPlayTitle: (title) => unawaited(_quickPlayTitle(title)),
-        onOpenHistory: () => _goTo(PilemScreen.history),
+        onOpenHistory: () => _goTo(PilemScreen.library),
+        onOpenSearch: () => _openSearchScreen(),
+        onOpenSettings: () => _goTo(PilemScreen.settings),
+      ),
+      PilemScreen.library => LibraryScreen(
+        onResumeHistory: _resumeHistory,
+        onOpenFavorite: _openFavorite,
+        onPlayOffline: (source) => unawaited(_handlePlay(source)),
+        onOpenSearch: () => _openSearchScreen(),
       ),
       PilemScreen.browse => BrowseScreen(
         key: ValueKey('browse:${preset.name}'),
@@ -617,19 +655,31 @@ class _AppShellState extends ConsumerState<AppShell> {
     };
   }
 
-  static const _mobileTabs = <PilemScreen>[
-    PilemScreen.home,
-    PilemScreen.browse,
-    PilemScreen.downloads,
-    PilemScreen.favorites,
-    PilemScreen.settings,
-  ];
+  int _mobileTabIndex(PilemScreen screen, bool searchOpen) {
+    if (searchOpen) return 1;
+    if (screen == PilemScreen.library ||
+        screen == PilemScreen.history ||
+        screen == PilemScreen.favorites ||
+        screen == PilemScreen.downloads) {
+      return 2;
+    }
+    if (screen == PilemScreen.settings || screen == PilemScreen.help) {
+      return 3;
+    }
+    return 0;
+  }
 
-  int _mobileTabIndex(PilemScreen screen) {
-    if (screen == PilemScreen.history) return 3;
-    if (screen == PilemScreen.help) return 4;
-    final idx = _mobileTabs.indexOf(screen);
-    return idx >= 0 ? idx : 0;
+  void _onMobileTabSelected(int index) {
+    switch (index) {
+      case 0:
+        _goTo(PilemScreen.home);
+      case 1:
+        _openSearchScreen();
+      case 2:
+        _goTo(PilemScreen.library);
+      case 3:
+        _goTo(PilemScreen.settings);
+    }
   }
 
   @override
@@ -666,6 +716,8 @@ class _AppShellState extends ConsumerState<AppShell> {
         screen == PilemScreen.home &&
         _screenHistory.isEmpty;
 
+    final showFloatingBottomNav = compact && detail == null;
+
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.keyF, control: true): () =>
@@ -682,129 +734,115 @@ class _AppShellState extends ConsumerState<AppShell> {
             _handleBackNavigation();
           },
           child: Scaffold(
-          backgroundColor: PilemColors.bg,
-          bottomNavigationBar: compact
-              ? PilemMobileBottomBar(
-                  selectedIndex: _mobileTabIndex(screen),
-                  onSelected: (idx) => _goTo(_mobileTabs[idx]),
-                  items: [
-                    const PilemNavSlot(
-                      tooltip: 'Beranda',
-                      icon: Icons.home_outlined,
-                      activeIcon: Icons.home,
-                    ),
-                    const PilemNavSlot(
-                      tooltip: 'Jelajah',
-                      icon: Icons.explore_outlined,
-                      activeIcon: Icons.explore,
-                    ),
-                    PilemNavSlot(
-                      tooltip: 'Unduhan',
-                      icon: Icons.download_outlined,
-                      activeIcon: Icons.download,
-                      badgeCount: activeDownloads,
-                    ),
-                    const PilemNavSlot(
-                      tooltip: 'Favorit',
-                      icon: Icons.favorite_outline,
-                      activeIcon: Icons.favorite,
-                    ),
-                    const PilemNavSlot(
-                      tooltip: 'Pengaturan',
-                      icon: Icons.settings_outlined,
-                      activeIcon: Icons.settings,
-                    ),
+            backgroundColor: PilemColors.bg,
+            body: Stack(
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (!compact)
+                      _TopHeader(
+                        activeScreen: screen,
+                        detailOpen: detail != null,
+                        searchOpen: searchOpen,
+                        activeDownloads: activeDownloads,
+                        onGoHome: () => _goTo(PilemScreen.home),
+                        onOpenSearch: () => _openSearchScreen(),
+                        onOpenLibrary: () => _goTo(PilemScreen.library),
+                        onOpenSettings: () => _goTo(PilemScreen.settings),
+                      ),
+                    content,
                   ],
-                )
-              : null,
-          body: Stack(
-            children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (compact)
-                    _MobileTopBar(
-                      onGoHome: () => _goTo(PilemScreen.home),
-                      onOpenSearch: () => _openSearchScreen(),
-                    )
-                  else
-                    _TopHeader(
-                      activeScreen: screen,
-                      detailOpen: detail != null,
-                      searchOpen: searchOpen,
-                      mediaFilter: mediaFilter,
-                      onGoHome: () => _goTo(PilemScreen.home),
-                      onOpenMovies: () =>
-                          _openSearchScreen(typeFilter: MediaType.movie),
-                      onOpenSeries: () =>
-                          _openSearchScreen(typeFilter: MediaType.series),
-                      onOpenSearch: () => _openSearchScreen(),
-                      onOpenScreen: _goTo,
+                ),
+                if (showFloatingBottomNav)
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    child: PilemMobileBottomBar(
+                      selectedIndex: _mobileTabIndex(screen, searchOpen),
+                      onSelected: _onMobileTabSelected,
+                      items: [
+                        const PilemNavSlot(
+                          tooltip: 'Beranda',
+                          icon: Icons.home_outlined,
+                          activeIcon: Icons.home_rounded,
+                        ),
+                        const PilemNavSlot(
+                          tooltip: 'Cari',
+                          icon: Icons.search_rounded,
+                          activeIcon: Icons.search_rounded,
+                        ),
+                        PilemNavSlot(
+                          tooltip: 'Perpustakaan',
+                          icon: Icons.video_library_outlined,
+                          activeIcon: Icons.video_library_rounded,
+                          badgeCount: activeDownloads,
+                        ),
+                        const PilemNavSlot(
+                          tooltip: 'Pengaturan',
+                          icon: Icons.settings_outlined,
+                          activeIcon: Icons.settings_rounded,
+                        ),
+                      ],
                     ),
-                  content,
-                ],
-              ),
-              _ToastOverlay(compact: compact),
-            ],
+                  ),
+                _ToastOverlay(compact: compact),
+              ],
+            ),
           ),
-        ),
         ),
       ),
     );
   }
 }
 
-/// Sticky top header gaya preview resmi Pilem (tanpa sidebar, tanpa menu akun).
-class _TopHeader extends ConsumerWidget {
+/// Bilah atas Desktop dengan logo Pilem, kapsul navigasi kaca melayang
+/// (Beranda, Cari, Perpustakaan, Pengaturan), dan kontrol jendela Windows.
+class _TopHeader extends StatelessWidget {
   const _TopHeader({
     required this.activeScreen,
     required this.detailOpen,
     required this.searchOpen,
-    required this.mediaFilter,
+    required this.activeDownloads,
     required this.onGoHome,
-    required this.onOpenMovies,
-    required this.onOpenSeries,
     required this.onOpenSearch,
-    required this.onOpenScreen,
+    required this.onOpenLibrary,
+    required this.onOpenSettings,
   });
 
   final PilemScreen activeScreen;
   final bool detailOpen;
   final bool searchOpen;
-  final MediaType? mediaFilter;
+  final int activeDownloads;
   final VoidCallback onGoHome;
-  final VoidCallback onOpenMovies;
-  final VoidCallback onOpenSeries;
   final VoidCallback onOpenSearch;
-  final ValueChanged<PilemScreen> onOpenScreen;
+  final VoidCallback onOpenLibrary;
+  final VoidCallback onOpenSettings;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final downloadsAsync = ref.watch(downloadsProvider);
-    final activeDownloads = downloadsAsync.maybeWhen(
-      data: (list) =>
-          list.where((d) => d.status == DownloadStatus.downloading).length,
-      orElse: () => 0,
-    );
-
+  Widget build(BuildContext context) {
     final isHome =
         !detailOpen && !searchOpen && activeScreen == PilemScreen.home;
-    final isMovies =
-        !detailOpen && searchOpen && mediaFilter == MediaType.movie;
-    final isSeries =
-        !detailOpen && searchOpen && mediaFilter == MediaType.series;
-    final isMore =
+    final isSearch = !detailOpen && searchOpen;
+    final isLibrary =
         !detailOpen &&
         !searchOpen &&
-        activeScreen != PilemScreen.home;
+        (activeScreen == PilemScreen.library ||
+            activeScreen == PilemScreen.history ||
+            activeScreen == PilemScreen.favorites ||
+            activeScreen == PilemScreen.downloads);
+    final isSettings =
+        !detailOpen &&
+        !searchOpen &&
+        (activeScreen == PilemScreen.settings ||
+            activeScreen == PilemScreen.help);
 
     return Container(
-      height: pilemHeaderHeight,
+      height: 62,
       decoration: BoxDecoration(
-        color: PilemColors.bg.withValues(alpha: 0.90),
-        border: Border(
-          bottom: BorderSide(color: Colors.white.withValues(alpha: 0.06)),
-        ),
+        color: PilemColors.bg.withValues(alpha: 0.92),
+        border: const Border(bottom: BorderSide(color: PilemColors.border)),
       ),
       child: Stack(
         fit: StackFit.expand,
@@ -815,121 +853,87 @@ class _TopHeader extends ConsumerWidget {
             onDoubleTap: () => unawaited(_toggleWindowMaximize()),
             child: const SizedBox.expand(),
           ),
-          Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: pilemMaxContentWidth),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Row(
-                  children: [
-                    InkWell(
-                      onTap: onGoHome,
-                      borderRadius: BorderRadius.circular(PilemColors.radiusMd),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: Row(
+              children: [
+                InkWell(
+                  onTap: onGoHome,
+                  borderRadius: BorderRadius.circular(12),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      PilemBrandLogo(size: 34, radius: 10),
+                      SizedBox(width: 10),
+                      Text(
+                        'Pilem',
+                        style: TextStyle(
+                          fontSize: 19,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -0.4,
+                          color: PilemColors.text,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const Spacer(),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(999),
+                  child: BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+                    child: Container(
+                      padding: const EdgeInsets.all(5),
+                      decoration: BoxDecoration(
+                        color: PilemColors.glass,
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: PilemColors.borderStrong),
+                      ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(
-                              PilemColors.radiusMd,
-                            ),
-                            child: Image.asset(
-                              'assets/logo/pilem-logo.png',
-                              width: 40,
-                              height: 40,
-                              fit: BoxFit.cover,
-                              errorBuilder: (context, error, stackTrace) {
-                                return Container(
-                                  width: 40,
-                                  height: 40,
-                                  color: PilemColors.accent,
-                                  alignment: Alignment.center,
-                                  child: const Icon(
-                                    Icons.play_arrow,
-                                    size: 24,
-                                    color: PilemColors.onAccent,
-                                  ),
-                                );
-                              },
-                            ),
+                          _DesktopCapsuleTab(
+                            icon: isHome
+                                ? Icons.home_rounded
+                                : Icons.home_outlined,
+                            label: 'Beranda',
+                            active: isHome,
+                            onTap: onGoHome,
                           ),
-                          const SizedBox(width: 10),
-                          const Text(
-                            'PILEM',
-                            style: TextStyle(
-                              fontSize: 24,
-                              fontWeight: FontWeight.w900,
-                              letterSpacing: -0.5,
-                              color: PilemColors.text,
-                            ),
+                          const SizedBox(width: 4),
+                          _DesktopCapsuleTab(
+                            icon: Icons.search_rounded,
+                            label: 'Cari',
+                            active: isSearch,
+                            onTap: onOpenSearch,
+                          ),
+                          const SizedBox(width: 4),
+                          _DesktopCapsuleTab(
+                            icon: isLibrary
+                                ? Icons.video_library_rounded
+                                : Icons.video_library_outlined,
+                            label: 'Perpustakaan',
+                            active: isLibrary,
+                            badgeCount: activeDownloads,
+                            onTap: onOpenLibrary,
+                          ),
+                          const SizedBox(width: 4),
+                          _DesktopCapsuleTab(
+                            icon: isSettings
+                                ? Icons.settings_rounded
+                                : Icons.settings_outlined,
+                            label: 'Pengaturan',
+                            active: isSettings,
+                            onTap: onOpenSettings,
                           ),
                         ],
                       ),
                     ),
-                    const SizedBox(width: 16),
-                    Expanded(
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: SingleChildScrollView(
-                          scrollDirection: Axis.horizontal,
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              _NavPill(
-                                label: 'Beranda',
-                                active: isHome,
-                                onTap: onGoHome,
-                              ),
-                              const SizedBox(width: 4),
-                              _NavPill(
-                                label: 'Film',
-                                active: isMovies,
-                                onTap: onOpenMovies,
-                              ),
-                              const SizedBox(width: 4),
-                              _NavPill(
-                                label: 'Serial',
-                                active: isSeries,
-                                onTap: onOpenSeries,
-                              ),
-                              const SizedBox(width: 4),
-                              _MoreMenuButton(
-                                active: isMore,
-                                activeDownloads: activeDownloads,
-                                onSelectScreen: onOpenScreen,
-                                onOpenCollections: onGoHome,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    IconButton(
-                      tooltip: 'Cari film, serial, dan anime',
-                      onPressed: onOpenSearch,
-                      icon: const Icon(Icons.search, color: PilemColors.text),
-                    ),
-                    IconButton(
-                      tooltip: 'Pengaturan',
-                      onPressed: () => onOpenScreen(PilemScreen.settings),
-                      icon: const Icon(
-                        Icons.settings_outlined,
-                        color: PilemColors.text,
-                      ),
-                    ),
-                    if (isDesktopPlatform) ...[
-                      const SizedBox(width: 6),
-                      Container(
-                        width: 1,
-                        height: 22,
-                        color: PilemColors.border,
-                      ),
-                      const SizedBox(width: 6),
-                      const _WindowControls(),
-                    ],
-                  ],
+                  ),
                 ),
-              ),
+                const Spacer(),
+                if (isDesktopPlatform) const _WindowControls(),
+              ],
             ),
           ),
         ],
@@ -956,83 +960,70 @@ class _TopHeader extends ConsumerWidget {
   }
 }
 
-/// Top AppBar ringkas untuk tampilan mobile Android.
-class _MobileTopBar extends StatelessWidget {
-  const _MobileTopBar({
-    required this.onGoHome,
-    required this.onOpenSearch,
+class _DesktopCapsuleTab extends StatelessWidget {
+  const _DesktopCapsuleTab({
+    required this.icon,
+    required this.label,
+    required this.active,
+    required this.onTap,
+    this.badgeCount = 0,
   });
 
-  final VoidCallback onGoHome;
-  final VoidCallback onOpenSearch;
+  final IconData icon;
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+  final int badgeCount;
 
   @override
   Widget build(BuildContext context) {
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: PilemColors.bg.withValues(alpha: 0.94),
-        border: Border(
-          bottom: BorderSide(color: Colors.white.withValues(alpha: 0.06)),
-        ),
-      ),
-      child: SafeArea(
-        bottom: false,
-        child: SizedBox(
-          height: 56,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14),
-            child: Row(
-              children: [
-                PilemBounceTap(
-                  onTap: onGoHome,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(
-                          PilemColors.radiusMd,
-                        ),
-                        child: Image.asset(
-                          'assets/logo/pilem-logo.png',
-                          width: 32,
-                          height: 32,
-                          fit: BoxFit.cover,
-                          errorBuilder: (context, error, stackTrace) {
-                            return Container(
-                              width: 32,
-                              height: 32,
-                              color: PilemColors.accent,
-                              alignment: Alignment.center,
-                              child: const Icon(
-                                Icons.play_arrow,
-                                size: 20,
-                                color: PilemColors.onAccent,
-                              ),
-                            );
-                          },
-                        ),
-                      ),
-                      const SizedBox(width: 9),
-                      const Text(
-                        'PILEM',
-                        style: TextStyle(
-                          fontSize: 19,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: -0.4,
-                          color: PilemColors.text,
-                        ),
-                      ),
-                    ],
+    final fg = active ? PilemColors.onAccent : PilemColors.textMuted;
+    return Material(
+      color: active ? PilemColors.accent : Colors.transparent,
+      borderRadius: BorderRadius.circular(999),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(999),
+        hoverColor: active
+            ? PilemColors.accentHover
+            : Colors.white.withValues(alpha: 0.08),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 17, color: fg),
+              const SizedBox(width: 7),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: fg,
+                ),
+              ),
+              if (badgeCount > 0) ...[
+                const SizedBox(width: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 1,
+                  ),
+                  decoration: BoxDecoration(
+                    color: active ? PilemColors.onAccent : PilemColors.accent,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    '$badgeCount',
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w800,
+                      color: active ? PilemColors.accent : PilemColors.onAccent,
+                    ),
                   ),
                 ),
-                const Spacer(),
-                IconButton(
-                  tooltip: 'Cari film, serial, dan anime',
-                  onPressed: onOpenSearch,
-                  icon: const Icon(Icons.search, color: PilemColors.text),
-                ),
               ],
-            ),
+            ],
           ),
         ),
       ),
@@ -1194,220 +1185,6 @@ class _CaptionButton extends StatelessWidget {
   }
 }
 
-class _NavPill extends StatelessWidget {
-  const _NavPill({
-    required this.label,
-    required this.active,
-    required this.onTap,
-  });
-
-  final String label;
-  final bool active;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: active ? PilemColors.accentSoft : Colors.transparent,
-      borderRadius: BorderRadius.circular(999),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(999),
-        hoverColor: Colors.white.withValues(alpha: 0.10),
-        child: Container(
-          height: 40,
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          alignment: Alignment.center,
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 15,
-              fontWeight: FontWeight.w600,
-              color: active ? PilemColors.text : PilemColors.textMuted2,
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _MoreMenuButton extends StatelessWidget {
-  const _MoreMenuButton({
-    required this.active,
-    required this.activeDownloads,
-    required this.onSelectScreen,
-    required this.onOpenCollections,
-  });
-
-  final bool active;
-  final int activeDownloads;
-  final ValueChanged<PilemScreen> onSelectScreen;
-  final VoidCallback onOpenCollections;
-
-  @override
-  Widget build(BuildContext context) {
-    return PopupMenuButton<String>(
-      tooltip: 'Menu Lainnya',
-      color: PilemColors.surface,
-      offset: const Offset(0, 48),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(PilemColors.radiusLg),
-        side: const BorderSide(color: PilemColors.border),
-      ),
-      onSelected: (value) {
-        switch (value) {
-          case 'downloads':
-            onSelectScreen(PilemScreen.downloads);
-          case 'collections':
-            onOpenCollections();
-          case 'browse':
-            onSelectScreen(PilemScreen.browse);
-          case 'history':
-            onSelectScreen(PilemScreen.history);
-          case 'favorites':
-            onSelectScreen(PilemScreen.favorites);
-          case 'help':
-            onSelectScreen(PilemScreen.help);
-          case 'settings':
-            onSelectScreen(PilemScreen.settings);
-        }
-      },
-      itemBuilder: (context) => [
-        PopupMenuItem<String>(
-          value: 'downloads',
-          child: Row(
-            children: [
-              const Icon(
-                Icons.download_outlined,
-                size: 18,
-                color: PilemColors.textMuted,
-              ),
-              const SizedBox(width: 10),
-              const Expanded(
-                child: Text(
-                  'Unduhan',
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w500,
-                    color: PilemColors.text,
-                  ),
-                ),
-              ),
-              if (activeDownloads > 0)
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 2,
-                  ),
-                  decoration: BoxDecoration(
-                    color: PilemColors.accent,
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: Text(
-                    '$activeDownloads',
-                    style: const TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: PilemColors.onAccent,
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ),
-        const PopupMenuItem<String>(
-          value: 'browse',
-          child: _MoreMenuItemRow(
-            icon: Icons.explore_outlined,
-            label: 'Jelajah',
-          ),
-        ),
-        const PopupMenuItem<String>(
-          value: 'history',
-          child: _MoreMenuItemRow(
-            icon: Icons.history_outlined,
-            label: 'Riwayat',
-          ),
-        ),
-        const PopupMenuItem<String>(
-          value: 'favorites',
-          child: _MoreMenuItemRow(
-            icon: Icons.favorite_outline,
-            label: 'Favorit',
-          ),
-        ),
-        const PopupMenuItem<String>(
-          value: 'help',
-          child: _MoreMenuItemRow(
-            icon: Icons.help_outline,
-            label: 'Bantuan',
-          ),
-        ),
-        const PopupMenuItem<String>(
-          value: 'settings',
-          child: _MoreMenuItemRow(
-            icon: Icons.settings_outlined,
-            label: 'Pengaturan',
-          ),
-        ),
-      ],
-      child: Container(
-        height: 40,
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        decoration: BoxDecoration(
-          color: active ? PilemColors.accentSoft : Colors.transparent,
-          borderRadius: BorderRadius.circular(999),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              'Lainnya',
-              style: TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w600,
-                color: active ? PilemColors.text : PilemColors.textMuted2,
-              ),
-            ),
-            const SizedBox(width: 4),
-            Icon(
-              Icons.keyboard_arrow_down,
-              size: 18,
-              color: active ? PilemColors.text : PilemColors.textMuted2,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _MoreMenuItemRow extends StatelessWidget {
-  const _MoreMenuItemRow({required this.icon, required this.label});
-
-  final IconData icon;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Icon(icon, size: 18, color: PilemColors.textMuted),
-        const SizedBox(width: 10),
-        Text(
-          label,
-          style: const TextStyle(
-            fontSize: 15,
-            fontWeight: FontWeight.w500,
-            color: PilemColors.text,
-          ),
-        ),
-      ],
-    );
-  }
-}
-
 /// Overlay toast: maks. 3 kartu di kiri bawah dengan border kiri 4px.
 class _ToastOverlay extends ConsumerWidget {
   const _ToastOverlay({this.compact = false});
@@ -1421,7 +1198,7 @@ class _ToastOverlay extends ConsumerWidget {
     return Positioned(
       left: compact ? 14 : 16,
       right: compact ? 14 : null,
-      bottom: 16,
+      bottom: compact ? 88 : 16,
       child: Column(
         crossAxisAlignment:
             compact ? CrossAxisAlignment.stretch : CrossAxisAlignment.start,

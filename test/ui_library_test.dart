@@ -10,11 +10,10 @@ import 'package:pilem/app_shell.dart';
 import 'package:pilem/data/app_database.dart';
 import 'package:pilem/data/repositories.dart';
 import 'package:pilem/design/pilem_theme.dart';
-import 'package:pilem/models/audio_preferences.dart';
 import 'package:pilem/models/catalog.dart';
-import 'package:pilem/models/subtitle_style.dart';
 import 'package:pilem/screens/favorites_screen.dart';
 import 'package:pilem/screens/history_screen.dart';
+import 'package:pilem/screens/library_screen.dart';
 import 'package:pilem/screens/settings_screen.dart';
 import 'package:pilem/services/pusatfilm_client.dart';
 import 'package:pilem/services/samehadaku_client.dart';
@@ -273,6 +272,33 @@ void main() {
     });
   });
 
+  group('Perpustakaan (LibraryScreen)', () {
+    testWidgets('menampilkan Lanjut Nonton, Watchlist Saya, Unduhan & Riwayat', (
+      tester,
+    ) async {
+      await seedHistory();
+      await seedFavorites();
+      await pumpScreen(
+        tester,
+        LibraryScreen(
+          onOpenFavorite: (_) {},
+          onResumeHistory: (_) {},
+          onPlayOffline: (_) {},
+          onOpenSearch: () {},
+        ),
+      );
+
+      expect(find.text('Perpustakaan'), findsOneWidget);
+      expect(find.text('Lanjut Nonton'), findsOneWidget);
+      expect(find.text('Watchlist Saya'), findsOneWidget);
+      expect(find.text('Unduhan'), findsOneWidget);
+      expect(find.text('Riwayat'), findsOneWidget);
+      expect(find.text('Favorit Satu'), findsOneWidget);
+      expect(find.text('Film Lanjut'), findsWidgets);
+      expect(find.text('Film Selesai'), findsWidgets);
+    });
+  });
+
   group('Pengaturan (SettingsScreen)', () {
     // Pemeriksa pembaruan stub: gagal keras bila terpanggil — tes di grup
     // ini tidak boleh menyentuh jaringan nyata.
@@ -280,12 +306,71 @@ void main() {
       throw StateError('cek pembaruan tidak boleh dipanggil di tes ini');
     }
 
+    Future<void> unlockAdvanced(WidgetTester tester) async {
+      final aboutTile = find.byKey(const ValueKey('about-pilem-tile'));
+      await tester.ensureVisible(aboutTile);
+      for (var i = 0; i < 7; i++) {
+        await tester.tap(aboutTile);
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      await pumpCalm(tester);
+    }
+
+    testWidgets('permukaan bersih: tanpa profil, tanpa nama provider, tanpa teks ketuk 7x', (
+      tester,
+    ) async {
+      await pumpScreen(tester, SettingsScreen(checkForUpdates: neverCalled));
+
+      expect(find.text('UNDUHAN'), findsOneWidget);
+      expect(find.text('TAMPILAN & LAINNYA'), findsOneWidget);
+      expect(find.text('TENTANG'), findsOneWidget);
+      expect(find.text('Tentang Pilem'), findsOneWidget);
+      expect(find.text('Versi $pilemCurrentVersion'), findsOneWidget);
+      // Revisi pengguna: sembunyikan petunjuk "ketuk 7x untuk pengaturan lanjutan".
+      expect(find.textContaining('ketuk 7x'), findsNothing);
+      expect(find.text('PENGATURAN LANJUTAN'), findsNothing);
+      expect(find.text('Profil'), findsNothing);
+      expect(find.text('PusatFilm21'), findsNothing);
+      expect(find.text('Samehadaku'), findsNothing);
+      expect(find.text('MovieBox'), findsNothing);
+      expect(find.text('4KHDHub'), findsNothing);
+    });
+
+    testWidgets('ketuk Tentang Pilem tampilkan Pilem by cndr.id & 7x buka Pengaturan Lanjutan', (
+      tester,
+    ) async {
+      final container = await pumpScreen(
+        tester,
+        SettingsScreen(checkForUpdates: neverCalled),
+      );
+
+      final aboutTile = find.byKey(const ValueKey('about-pilem-tile'));
+      await tester.ensureVisible(aboutTile);
+
+      await tester.tap(aboutTile);
+      await tester.pump();
+      expect(container.read(toastProvider).last.title, 'Tentang Pilem');
+      expect(container.read(toastProvider).last.message, 'Pilem by cndr.id');
+      expect(find.text('PENGATURAN LANJUTAN'), findsNothing);
+
+      // 6 ketukan lagi (total 7) membuka Pengaturan Lanjutan.
+      for (var i = 0; i < 6; i++) {
+        await tester.tap(aboutTile);
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      await pumpCalm(tester);
+
+      expect(find.text('PENGATURAN LANJUTAN'), findsOneWidget);
+      expect(container.read(toastProvider).last.title, 'Pengaturan Lanjutan');
+      expect(
+        container.read(toastProvider).last.message,
+        'Pengaturan Lanjutan terbuka.',
+      );
+    });
+
     testWidgets('mengubah folder unduhan (path valid tersimpan)', (
       tester,
     ) async {
-      // IO sinkron: await pada operasi dart:io asinkron tidak pernah
-      // kembali di dalam testWidgets (zona FakeAsync) — sama seperti
-      // Future.delayed, pakai versi sinkronnya.
       final tempDir = Directory.systemTemp.createTempSync('pilem-test-');
       addTearDown(() => tempDir.deleteSync(recursive: true));
       final container = await pumpScreen(
@@ -293,20 +378,21 @@ void main() {
         SettingsScreen(checkForUpdates: neverCalled),
       );
 
-      expect(find.textContaining('Unduhan Pilem'), findsWidgets);
-
-      await tester.tap(find.text('Ubah'));
+      await tester.tap(find.text('Folder unduhan'));
       await pumpCalm(tester);
 
-      expect(find.text('Folder Unduhan'), findsWidgets);
-      await tester.enterText(find.byType(TextField).last, tempDir.path);
+      expect(find.text('Folder Unduhan'), findsOneWidget);
+      await tester.enterText(
+        find.byKey(const ValueKey('download-dir-field')),
+        tempDir.path,
+      );
       await tester.tap(find.widgetWithText(ElevatedButton, 'Simpan'));
       await pumpCalm(tester);
 
       expect(await settingsRepo.downloadDir, tempDir.path);
       expect(
         container.read(toastProvider).last.title,
-        'Folder unduhan diubah',
+        'Folder unduhan diperbarui',
       );
     });
 
@@ -316,24 +402,22 @@ void main() {
       final before = await settingsRepo.downloadDir;
       await pumpScreen(tester, SettingsScreen(checkForUpdates: neverCalled));
 
-      await tester.tap(find.text('Ubah'));
+      await tester.tap(find.text('Folder unduhan'));
       await pumpCalm(tester);
 
       await tester.enterText(
-        find.byType(TextField).last,
+        find.byKey(const ValueKey('download-dir-field')),
         '/tidak/ada/jalur/ini',
       );
       await tester.tap(find.widgetWithText(ElevatedButton, 'Simpan'));
       await tester.pump();
 
-      expect(find.text('Folder tidak ditemukan. Periksa kembali path-nya.'),
-          findsOneWidget);
-      // Dialog masih terbuka (judul dialog tetap tampil).
-      expect(find.text('Folder Unduhan'), findsWidgets);
+      expect(find.text('Folder tidak ditemukan di disk.'), findsOneWidget);
+      expect(find.text('Folder Unduhan'), findsOneWidget);
       expect(await settingsRepo.downloadDir, before);
     });
 
-    testWidgets('toggle provider 4KHDHub tersimpan ke tabel providers', (
+    testWidgets('ukuran poster & toggle unduh Wi-Fi tersimpan ke SettingsRepository', (
       tester,
     ) async {
       final container = await pumpScreen(
@@ -341,225 +425,92 @@ void main() {
         SettingsScreen(checkForUpdates: neverCalled),
       );
 
-      await tester.tap(find.text('Sumber Konten'));
-      await tester.pumpAndSettle();
-
-      // Provider M1 tampil dengan label M1 dan switch tidak bisa diubah.
-      expect(find.text('M1'), findsNWidgets(4));
-      final dramachiSwitch = tester.widget<Switch>(
-        find.byKey(const ValueKey('provider-switch-dramachi')),
-      );
-      expect(dramachiSwitch.onChanged, isNull);
-
-      await tester.tap(
-        find.byKey(const ValueKey('provider-switch-4khdhub')),
-      );
-      await tester.pumpAndSettle();
-
-      final row = await (db.select(
-        db.providers,
-      )..where((t) => t.providerKey.equals('4khdhub'))).getSingle();
-      expect(row.enabled, isFalse);
+      await tester.tap(find.byType(Switch).first);
+      await pumpCalm(tester);
       expect(
-        container.read(toastProvider).last.title,
-        contains('dimatikan'),
+        await settingsRepo.getBool('download_wifi_only', defaultValue: true),
+        isFalse,
       );
+
+      await tester.tap(find.text('Besar'));
+      await pumpCalm(tester);
+      expect(await settingsRepo.getString('poster_size'), 'Besar');
+      expect(container.read(posterSizeProvider), 'Besar');
     });
 
-    testWidgets('tab Sumber Konten tampilkan sumber terpadu tanpa utama/cadangan', (
+    testWidgets('Pengaturan Lanjutan: mode Manual toggle provider 4KHDHub tersimpan', (
       tester,
     ) async {
       await pumpScreen(
         tester,
         SettingsScreen(checkForUpdates: neverCalled),
       );
+      await unlockAdvanced(tester);
 
-      await tester.tap(find.text('Sumber Konten'));
-      await tester.pumpAndSettle();
+      final manualChip = find.text('Manual');
+      await tester.ensureVisible(manualChip);
+      await tester.tap(manualChip);
+      await pumpCalm(tester);
 
-      expect(find.text('Utama'), findsNothing);
-      expect(find.text('Jadikan utama'), findsNothing);
-      expect(find.text('PusatFilm21'), findsOneWidget);
-      expect(find.text('Samehadaku'), findsOneWidget);
-      expect(find.text('MovieBox'), findsOneWidget);
-      expect(find.text('4KHDHub'), findsOneWidget);
-      expect(
-        find.textContaining('anime memakai Samehadaku'),
-        findsOneWidget,
-      );
+      final khSwitch = find.byKey(const ValueKey('provider-switch-4khdhub'));
+      await tester.ensureVisible(khSwitch);
+      await tester.tap(khSwitch);
+      await pumpCalm(tester);
+
+      final row = await (db.select(
+        db.providers,
+      )..where((t) => t.providerKey.equals('4khdhub'))).getSingle();
+      expect(row.enabled, isFalse);
     });
 
     testWidgets(
-      'tab Sumber Konten: atur domain PusatFilm21 & Samehadaku tersimpan ke SettingsRepository',
+      'Pengaturan Lanjutan: atur domain PusatFilm21, Samehadaku & SubSource API Key',
       (tester) async {
         final container = await pumpScreen(
           tester,
           SettingsScreen(checkForUpdates: neverCalled),
         );
+        await unlockAdvanced(tester);
 
-        await tester.tap(find.text('Sumber Konten'));
-        await tester.pumpAndSettle();
-
-        await tester.tap(find.byKey(const ValueKey('pusatfilm-domain-btn')));
-        await tester.pumpAndSettle();
-
-        await tester.enterText(
-          find.byKey(const ValueKey('pusatfilm-domain-field')),
-          'new3.pusatfilm21info.com/',
-        );
-        await tester.tap(
-          find.byKey(const ValueKey('pusatfilm-domain-save-btn')),
-        );
-        await tester.pumpAndSettle();
-
+        final pfField = find.byKey(const ValueKey('pusatfilm-domain-field'));
+        await tester.ensureVisible(pfField);
+        await tester.enterText(pfField, 'new3.pusatfilm21info.com/');
+        await tester.tap(find.byKey(const ValueKey('pusatfilm-domain-save-btn')));
+        await pumpCalm(tester);
         expect(
           await settingsRepo.getString(pusatFilmBaseUrlSettingKey),
           'https://new3.pusatfilm21info.com',
         );
         expect(
-          find.textContaining('https://new3.pusatfilm21info.com'),
-          findsOneWidget,
-        );
-        expect(
           container.read(toastProvider).last.title,
-          'Domain PusatFilm21 disimpan',
+          'Alamat server disimpan',
         );
 
-        await tester.tap(find.byKey(const ValueKey('samehadaku-domain-btn')));
-        await tester.pumpAndSettle();
-
-        await tester.enterText(
-          find.byKey(const ValueKey('samehadaku-domain-field')),
-          'samehadaku.care/',
-        );
+        final shField = find.byKey(const ValueKey('samehadaku-domain-field'));
+        await tester.ensureVisible(shField);
+        await tester.enterText(shField, 'samehadaku.care/');
         await tester.tap(
           find.byKey(const ValueKey('samehadaku-domain-save-btn')),
         );
-        await tester.pumpAndSettle();
-
+        await pumpCalm(tester);
         expect(
           await settingsRepo.getString(samehadakuBaseUrlSettingKey),
           'https://samehadaku.care',
         );
-        expect(
-          find.textContaining('https://samehadaku.care'),
-          findsOneWidget,
-        );
-        expect(
-          container.read(toastProvider).last.title,
-          'Domain Samehadaku disimpan',
-        );
-      },
-    );
 
-    testWidgets(
-      'tab Subtitle: kustom warna, bold, persistensi DB, dan reset default',
-      (tester) async {
-        final container = await pumpScreen(
-          tester,
-          SettingsScreen(checkForUpdates: neverCalled),
-        );
-
-        await tester.tap(find.text('Subtitle'));
-        await tester.pumpAndSettle();
-
-        expect(
-          find.textContaining('Contoh tampilan subtitle Pilem'),
-          findsOneWidget,
-        );
-
-        final yellowFinder = find.byKey(const ValueKey('sub-color-yellow'));
-        await tester.ensureVisible(yellowFinder);
-        await tester.tap(yellowFinder);
-        await tester.pumpAndSettle();
-
-        final boldFinder = find.byKey(const ValueKey('sub-bold-switch'));
-        await tester.ensureVisible(boldFinder);
-        await tester.tap(boldFinder);
-        await tester.pumpAndSettle();
-
-        final updated = container.read(subtitleStyleProvider);
-        expect(updated.textColorValue, 0xFFFACC15);
-        expect(updated.bold, isTrue);
-
-        final raw = await settingsRepo.getString(subtitleStyleSettingKey);
-        expect(raw, isNotNull);
-        expect(raw, contains('bold'));
-
-        final resetFinder = find.byKey(const ValueKey('sub-reset-btn'));
-        await tester.ensureVisible(resetFinder);
-        await tester.tap(resetFinder);
-        await tester.pumpAndSettle();
-
-        expect(
-          container.read(subtitleStyleProvider),
-          SubtitleStyleSettings.defaults,
-        );
-      },
-    );
-
-    testWidgets(
-      'tab Subtitle: simpan SubSource API Key ke SettingsRepository',
-      (tester) async {
-        await pumpScreen(
-          tester,
-          SettingsScreen(checkForUpdates: neverCalled),
-        );
-
-        await tester.tap(find.text('Subtitle'));
-        await tester.pumpAndSettle();
-
-        expect(find.text('SubSource API Key (Opsional)'), findsOneWidget);
-        await tester.tap(find.byKey(const ValueKey('subsource-key-btn')));
-        await tester.pumpAndSettle();
-
-        await tester.enterText(
-          find.byKey(const ValueKey('subsource-key-field')),
-          'my-subsource-key',
-        );
+        final subField = find.byKey(const ValueKey('subsource-key-field'));
+        await tester.ensureVisible(subField);
+        await tester.enterText(subField, 'my-subsource-key');
         await tester.tap(find.byKey(const ValueKey('subsource-key-save-btn')));
-        await tester.pumpAndSettle();
-
+        await pumpCalm(tester);
         expect(
           await settingsRepo.getString(subSourceApiKeySettingKey),
           'my-subsource-key',
         );
-        expect(find.textContaining('Tersimpan'), findsOneWidget);
       },
     );
 
-    testWidgets('toggle update otomatis tersimpan', (tester) async {
-      await pumpScreen(tester, SettingsScreen(checkForUpdates: neverCalled));
-
-      expect(
-        await settingsRepo.getBool('auto_update', defaultValue: false),
-        isTrue,
-      );
-      await tester.tap(find.byType(Switch).first);
-      await tester.pumpAndSettle();
-
-      expect(
-        await settingsRepo.getBool('auto_update', defaultValue: true),
-        isFalse,
-      );
-    });
-
-    testWidgets('tab Tampilan: tema pilem + pratinjau warna', (
-      tester,
-    ) async {
-      await pumpScreen(tester, SettingsScreen(checkForUpdates: neverCalled));
-
-      await tester.tap(find.text('Tampilan'));
-      await tester.pumpAndSettle();
-
-      expect(find.text('Tema Aktif'), findsOneWidget);
-      expect(find.text('pilem'), findsOneWidget);
-      expect(find.text('Pratinjau warna tema'), findsOneWidget);
-      expect(find.text('Latar'), findsOneWidget);
-      expect(find.text('Aksen'), findsOneWidget);
-    });
-
-    testWidgets('periksa pembaruan (mock): versi baru → dialog info', (
+    testWidgets('Pengaturan Lanjutan: periksa pembaruan (mock) → dialog info', (
       tester,
     ) async {
       await pumpScreen(
@@ -567,33 +518,28 @@ void main() {
         SettingsScreen(
           checkForUpdates: () async => const UpdateCheckResult(
             latestVersion: '9.9.9',
-            currentVersion: '0.1.0',
+            currentVersion: '1.0.0',
             releaseNotes: 'Catatan rilis tes.',
           ),
         ),
       );
+      await unlockAdvanced(tester);
 
-      await tester.tap(find.text('Perawatan'));
-      await tester.pumpAndSettle();
-
-      await tester.tap(
-        find.widgetWithText(OutlinedButton, 'Periksa Pembaruan'),
-      );
-      await tester.pumpAndSettle();
+      final btn = find.text('Periksa Pembaruan');
+      await tester.ensureVisible(btn);
+      await tester.tap(btn);
+      await pumpCalm(tester);
 
       expect(find.text('Pembaruan tersedia: v9.9.9'), findsOneWidget);
       expect(find.text('Catatan rilis tes.'), findsOneWidget);
-      expect(
-        find.textContaining('tanpa self-update'),
-        findsOneWidget,
-      );
+      expect(find.textContaining('tanpa self-update'), findsOneWidget);
 
       await tester.tap(find.text('Tutup'));
-      await tester.pumpAndSettle();
+      await pumpCalm(tester);
       expect(find.text('Pembaruan tersedia: v9.9.9'), findsNothing);
     });
 
-    testWidgets('bersihkan cache + bersihkan riwayat (dengan konfirmasi)', (
+    testWidgets('Pengaturan Lanjutan: bersihkan cache + bersihkan riwayat', (
       tester,
     ) async {
       await seedHistory();
@@ -607,63 +553,35 @@ void main() {
         tester,
         SettingsScreen(checkForUpdates: neverCalled),
       );
+      await unlockAdvanced(tester);
 
-      await tester.tap(find.text('Perawatan'));
-      await tester.pumpAndSettle();
-
-      await tester.tap(find.widgetWithText(OutlinedButton, 'Bersihkan Cache'));
-      await tester.pumpAndSettle();
+      final clearCacheBtn = find.text('Bersihkan Cache');
+      await tester.ensureVisible(clearCacheBtn);
+      await tester.tap(clearCacheBtn);
+      await pumpCalm(tester);
       expect(await cacheRepo.get('search', 'dune'), isNull);
       expect(
         container.read(toastProvider).last.title,
         'Cache dibersihkan',
       );
 
-      await tester.tap(
-        find.widgetWithText(OutlinedButton, 'Bersihkan Riwayat'),
+      final clearHistoryBtn = find.text('Bersihkan Riwayat');
+      await tester.ensureVisible(clearHistoryBtn);
+      await tester.tap(clearHistoryBtn);
+      await pumpCalm(tester);
+      expect(
+        find.text('Hapus seluruh riwayat tontonan dan daftar Lanjut Nonton?'),
+        findsOneWidget,
       );
-      await tester.pumpAndSettle();
-      expect(find.text('Bersihkan Riwayat?'), findsOneWidget);
 
-      await tester.tap(find.widgetWithText(ElevatedButton, 'Hapus Semua'));
-      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Hapus'));
+      await pumpCalm(tester);
       expect(await historyRepo.listHistory(), isEmpty);
       expect(
         container.read(toastProvider).last.title,
         'Riwayat dibersihkan',
       );
     });
-
-    testWidgets(
-      'tab Umum: ubah Bahasa Audio Default tersimpan ke SettingsRepository',
-      (tester) async {
-        final container = await pumpScreen(
-          tester,
-          SettingsScreen(checkForUpdates: neverCalled),
-        );
-
-        expect(find.text('Bahasa Audio Default'), findsOneWidget);
-        expect(find.text('Inggris (English)'), findsOneWidget);
-
-        await tester.tap(
-          find.byKey(const ValueKey('preferred-audio-dropdown')),
-        );
-        await tester.pumpAndSettle();
-
-        await tester.tap(find.text('Non-Hindi (Bahasa Asli)').last);
-        await tester.pumpAndSettle();
-
-        expect(
-          await settingsRepo.getString(preferredAudioLanguageSettingKey),
-          'non_hindi',
-        );
-        expect(container.read(preferredAudioLanguageProvider), 'non_hindi');
-        expect(
-          container.read(toastProvider).last.title,
-          'Bahasa audio default diubah',
-        );
-      },
-    );
   });
 
   group('Palet perintah (CommandPalette)', () {

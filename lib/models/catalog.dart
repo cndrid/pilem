@@ -475,6 +475,9 @@ abstract class CatalogService {
   /// Ambil katalog kurasi per preset (layar Jelajah).
   Future<List<Title>> browse(BrowsePreset preset);
 
+  /// Muat ulang katalog beranda secara paksa (lewati cache memori & DB).
+  Future<List<Title>> refreshBrowse(BrowsePreset preset) => browse(preset);
+
   /// Ambil detail lengkap judul. [audioId] memilih dub (subject_id lain).
   Future<TitleDetails> getTitleDetails(
     String provider,

@@ -1,3 +1,5 @@
+import 'dart:ui';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../design/pilem_theme.dart';
@@ -90,42 +92,49 @@ class _PilemMobileBottomBarState extends State<PilemMobileBottomBar> {
     final safeIndex = widget.selectedIndex.clamp(0, count - 1);
     final alignmentX = count == 1 ? 0.0 : -1.0 + (2.0 * safeIndex / (count - 1));
 
-    return DecoratedBox(
-      decoration: const BoxDecoration(
-        color: Color(0xFA0E1412),
-        border: Border(top: BorderSide(color: PilemColors.border)),
-      ),
-      child: SafeArea(
-        top: false,
-        child: SizedBox(
-          height: 60,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 6),
-            child: Stack(
-              children: [
-                // Pill indikator emerald yang meluncur elastis ke tab aktif.
-                Positioned.fill(
-                  child: AnimatedAlign(
-                    alignment: Alignment(alignmentX, 0),
-                    duration: const Duration(milliseconds: 320),
-                    curve: Curves.easeOutBack,
-                    child: FractionallySizedBox(
-                      widthFactor: 1 / count,
-                      child: Center(
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(18, 0, 18, 14),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(999),
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+            child: Container(
+              height: 62,
+              padding: const EdgeInsets.all(6),
+              decoration: BoxDecoration(
+                color: PilemColors.glass,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: PilemColors.borderStrong),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.55),
+                    blurRadius: 28,
+                    offset: const Offset(0, 12),
+                  ),
+                ],
+              ),
+              child: Stack(
+                children: [
+                  // Kapsul indikator hijau zamrud meluncur ke tab aktif.
+                  Positioned.fill(
+                    child: AnimatedAlign(
+                      alignment: Alignment(alignmentX, 0),
+                      duration: const Duration(milliseconds: 260),
+                      curve: Curves.easeOutCubic,
+                      child: FractionallySizedBox(
+                        widthFactor: 1 / count,
                         child: Container(
-                          width: 52,
-                          height: 38,
+                          height: 48,
                           decoration: BoxDecoration(
-                            color: PilemColors.accentSoft,
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(
-                              color: PilemColors.accent.withValues(alpha: 0.35),
-                            ),
+                            color: PilemColors.accent,
+                            borderRadius: BorderRadius.circular(999),
                             boxShadow: [
                               BoxShadow(
-                                color: PilemColors.accent.withValues(alpha: 0.22),
+                                color: PilemColors.accent.withValues(alpha: 0.35),
                                 blurRadius: 14,
-                                offset: const Offset(0, 2),
+                                offset: const Offset(0, 4),
                               ),
                             ],
                           ),
@@ -133,25 +142,25 @@ class _PilemMobileBottomBarState extends State<PilemMobileBottomBar> {
                       ),
                     ),
                   ),
-                ),
-                // Baris tombol ikon (tanpa label teks).
-                Row(
-                  children: [
-                    for (var i = 0; i < count; i++)
-                      Expanded(
-                        child: _MobileNavIconButton(
-                          slot: widget.items[i],
-                          active: i == safeIndex,
-                          pressed: _pressedIndex == i,
-                          onPressChanged: (down) {
-                            setState(() => _pressedIndex = down ? i : null);
-                          },
-                          onTap: () => widget.onSelected(i),
+                  // Baris tombol ikon (tanpa label teks).
+                  Row(
+                    children: [
+                      for (var i = 0; i < count; i++)
+                        Expanded(
+                          child: _MobileNavIconButton(
+                            slot: widget.items[i],
+                            active: i == safeIndex,
+                            pressed: _pressedIndex == i,
+                            onPressChanged: (down) {
+                              setState(() => _pressedIndex = down ? i : null);
+                            },
+                            onTap: () => widget.onSelected(i),
+                          ),
                         ),
-                      ),
-                  ],
-                ),
-              ],
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -177,7 +186,7 @@ class _MobileNavIconButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scale = pressed ? 0.84 : (active ? 1.12 : 1.0);
+    final scale = pressed ? 0.88 : 1.0;
     return Semantics(
       button: true,
       selected: active,
@@ -189,84 +198,50 @@ class _MobileNavIconButton extends StatelessWidget {
           onTapDown: (_) => onPressChanged(true),
           onTapUp: (_) => onPressChanged(false),
           onTapCancel: () => onPressChanged(false),
-          borderRadius: BorderRadius.circular(16),
-          splashColor: PilemColors.accent.withValues(alpha: 0.2),
+          borderRadius: BorderRadius.circular(999),
+          splashColor: PilemColors.accent.withValues(alpha: 0.18),
           highlightColor: Colors.transparent,
           child: SizedBox(
-            height: 54,
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    AnimatedSlide(
-                      offset: active ? const Offset(0, -0.06) : Offset.zero,
-                      duration: const Duration(milliseconds: 260),
-                      curve: Curves.easeOutBack,
-                      child: AnimatedScale(
-                        scale: scale,
-                        duration: const Duration(milliseconds: 240),
-                        curve: Curves.easeOutBack,
-                        child: Icon(
-                          active ? slot.activeIcon : slot.icon,
-                          size: 23,
-                          color: active
-                              ? PilemColors.accentHover
-                              : PilemColors.textMuted,
-                        ),
-                      ),
-                    ),
-                    if (slot.badgeCount > 0)
-                      Positioned(
-                        top: -5,
-                        right: -9,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 5,
-                            vertical: 1.5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: PilemColors.accent,
-                            borderRadius: BorderRadius.circular(999),
-                            border: Border.all(
-                              color: const Color(0xFF0E1412),
-                              width: 1.5,
-                            ),
-                          ),
-                          child: Text(
-                            '${slot.badgeCount}',
-                            style: const TextStyle(
-                              fontSize: 9.5,
-                              fontWeight: FontWeight.w800,
-                              color: PilemColors.onAccent,
-                            ),
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 3),
-                AnimatedScale(
-                  scale: active ? 1.0 : 0.0,
-                  duration: const Duration(milliseconds: 240),
-                  curve: Curves.easeOutBack,
-                  child: Container(
-                    width: 5,
-                    height: 5,
-                    decoration: BoxDecoration(
-                      color: PilemColors.accent,
-                      shape: BoxShape.circle,
-                      boxShadow: [
-                        BoxShadow(
-                          color: PilemColors.accent.withValues(alpha: 0.8),
-                          blurRadius: 6,
-                        ),
-                      ],
+            height: 48,
+            child: Center(
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  AnimatedScale(
+                    scale: scale,
+                    duration: const Duration(milliseconds: 160),
+                    curve: Curves.easeOut,
+                    child: Icon(
+                      active ? slot.activeIcon : slot.icon,
+                      size: 23,
+                      color: active
+                          ? PilemColors.onAccent
+                          : PilemColors.textMuted,
                     ),
                   ),
-                ),
-              ],
+                  if (slot.badgeCount > 0)
+                    Positioned(
+                      top: -5,
+                      right: -8,
+                      child: Container(
+                        width: 10,
+                        height: 10,
+                        decoration: BoxDecoration(
+                          color: active
+                              ? PilemColors.onAccent
+                              : PilemColors.accent,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: active
+                                ? PilemColors.accent
+                                : PilemColors.surface,
+                            width: 1.5,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
             ),
           ),
         ),

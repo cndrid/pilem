@@ -683,6 +683,19 @@ class RealCatalogService implements CatalogService {
     return _sortBrowse(baseFeed, preset);
   }
 
+  @override
+  Future<List<Title>> refreshBrowse(BrowsePreset preset) async {
+    _browseMemoryCache.clear();
+    _inFlightBrowseBase.clear();
+    try {
+      await _cache.purgeNamespace('homepage');
+    } catch (_) {
+      // Abaikan kegagalan bersihkan cache; tetap ambil data segar.
+    }
+    final baseFeed = await _loadBrowseBaseFeed();
+    return _sortBrowse(baseFeed, preset);
+  }
+
   Future<List<Title>> _loadBrowseBaseFeed() async {
     final active = await _activeProviderKeys();
     if (active.isEmpty) return const [];

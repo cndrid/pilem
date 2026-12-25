@@ -1389,7 +1389,7 @@ void main() {
       await tester.pump();
     }
 
-    testWidgets('menampilkan judul, info episode, posisi/durasi, kontrol',
+    testWidgets('menampilkan judul, info episode, posisi/durasi, kontrol terpadu',
         (tester) async {
       final fake = FakePlaybackService(
         initialState: PlaybackState(
@@ -1409,9 +1409,10 @@ void main() {
       expect(find.text('2:00'), findsOneWidget);
       expect(find.text('1:00:00'), findsOneWidget);
       expect(find.byTooltip('Putar'), findsOneWidget);
-      expect(find.text('1.0x'), findsOneWidget);
-      expect(find.text('Indonesia — SRT'), findsOneWidget);
-      expect(find.byType(Slider), findsNWidgets(2)); // seek + volume
+      expect(find.byKey(const ValueKey('player-settings-btn')), findsOneWidget);
+      expect(find.byTooltip('Aspek rasio'), findsOneWidget);
+      expect(find.byTooltip('Tutup'), findsOneWidget);
+      expect(find.byType(Slider), findsOneWidget);
     });
 
     testWidgets('ketuk Jeda memanggil pause, ketuk Putar memanggil resume',
@@ -1464,9 +1465,11 @@ void main() {
       );
       await pumpPlayer(tester, fake: fake, source: _movieSource());
 
+      await tester.tap(find.byKey(const ValueKey('player-settings-btn')));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Subtitle'));
       await tester.pumpAndSettle();
-      expect(find.text('Mati'), findsOneWidget);
+      expect(find.text('Mati'), findsWidgets);
       expect(find.text('Indonesia — SRT'), findsOneWidget);
       expect(find.text('Inggris — VTT'), findsOneWidget);
 
@@ -1558,7 +1561,9 @@ void main() {
       );
       await pumpPlayer(tester, fake: fake, source: _movieSource());
 
-      await tester.tap(find.byTooltip('Resolusi'));
+      await tester.tap(find.byKey(const ValueKey('player-settings-btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Kualitas'));
       await tester.pumpAndSettle();
       expect(find.text('Otomatis'), findsOneWidget);
       expect(find.text('1080p'), findsWidgets);
@@ -1747,7 +1752,9 @@ void main() {
         );
         await tester.pump();
 
-        await tester.tap(find.byTooltip('Subtitle'));
+        await tester.tap(find.byKey(const ValueKey('player-settings-btn')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Subtitle'));
         await tester.pumpAndSettle();
         expect(find.text('Atur tampilan subtitle'), findsOneWidget);
 
@@ -1884,7 +1891,9 @@ void main() {
         ]);
         await tester.pumpAndSettle();
 
-        await tester.tap(find.byTooltip('Subtitle'));
+        await tester.tap(find.byKey(const ValueKey('player-settings-btn')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Subtitle'));
         await tester.pumpAndSettle();
         expect(find.text('Indonesian (id) (Bawaan)'), findsOneWidget);
         expect(
@@ -1949,7 +1958,9 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        await tester.tap(find.byTooltip('Subtitle'));
+        await tester.tap(find.byKey(const ValueKey('player-settings-btn')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Subtitle'));
         await tester.pumpAndSettle();
         expect(find.text('Unduh Subtitle'), findsOneWidget);
 
@@ -2037,7 +2048,9 @@ void main() {
           '2',
         );
 
-        await tester.tap(find.byKey(const ValueKey('player-audio-menu')));
+        await tester.tap(find.byKey(const ValueKey('player-settings-btn')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Audio'));
         await tester.pumpAndSettle();
         expect(find.text('Hindi'), findsOneWidget);
         expect(find.text('English'), findsWidgets);
@@ -2051,8 +2064,10 @@ void main() {
         );
         expect(engine.audioTrackCalls.last.id, '1');
 
-        // Buka lagi menu audio dan ubah Bahasa Audio Default ke Jepang.
-        await tester.tap(find.byKey(const ValueKey('player-audio-menu')));
+        // Buka lagi menu Pengaturan -> Audio dan ubah Bahasa Audio Default ke Jepang.
+        await tester.tap(find.byKey(const ValueKey('player-settings-btn')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Audio'));
         await tester.pumpAndSettle();
         await tester.tap(find.textContaining('Default:'));
         await tester.pumpAndSettle();

@@ -93,7 +93,9 @@ void main() {
   }
 
   group('HomeScreen (S01)', () {
-    testWidgets('menampilkan deck + Discover', (tester) async {
+    testWidgets('menampilkan Hero, kategori, Lanjut Nonton, Top 10 & tanpa label provider', (
+      tester,
+    ) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -109,23 +111,24 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Jelajahi'), findsOneWidget);
-      expect(find.text('Trending Sekarang'), findsOneWidget);
-      expect(find.text('Lanjutkan Menonton'), findsOneWidget);
-      expect(find.text('Favorit'), findsOneWidget);
+      // Bilah kategori cepat.
+      for (final chip in ['Semua', 'Film', 'Serial', 'Anime', 'Indonesia']) {
+        expect(find.text(chip), findsWidgets);
+      }
+      expect(find.text('Lanjut Nonton'), findsOneWidget);
+      expect(find.text('Top 10 Hari Ini'), findsOneWidget);
+      expect(find.text('Nonton Sesuai Suasana'), findsOneWidget);
       expect(find.text('Dune: Part Two'), findsWidgets);
-      expect(find.text('MovieBox'), findsWidgets);
-      // Tombol filter Semua/Film/Serial di baris Beranda sudah dihapus.
-      expect(
-        find.byWidgetPredicate(
-          (w) => w.runtimeType.toString().startsWith('PilemFilterChips'),
-        ),
-        findsNothing,
-      );
-      expect(find.text('Semua'), findsNothing);
+      // Zero provider di permukaan: nama sumber tidak pernah tampil.
+      expect(find.text('MovieBox'), findsNothing);
+      expect(find.text('4KHDHub'), findsNothing);
+      expect(find.text('PusatFilm21'), findsNothing);
+      expect(find.text('Samehadaku'), findsNothing);
     });
 
-    testWidgets('deck kosong: hanya Discover + teks ajakan', (tester) async {
+    testWidgets('deck kosong menyembunyikan Lanjut Nonton & tetap menampilkan kurasi', (
+      tester,
+    ) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -140,32 +143,75 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Jelajahi'), findsOneWidget);
-      expect(find.text('Lanjutkan Menonton'), findsNothing);
-      expect(find.text('Belum ada yang ditonton'), findsOneWidget);
+      expect(find.text('Lanjut Nonton'), findsNothing);
+      expect(find.text('Top 10 Hari Ini'), findsOneWidget);
+      expect(find.text('Nonton Sesuai Suasana'), findsOneWidget);
     });
 
-    testWidgets('klik kartu Discover membuka preset', (tester) async {
+    testWidgets('tarik dari atas ke bawah memicu refreshBrowse', (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      final spyCatalog = _RefreshSpyCatalogService();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(db),
+            catalogServiceProvider.overrideWithValue(spyCatalog),
+          ],
+          child: MaterialApp(
+            theme: pilemTheme,
+            home: Scaffold(
+              body: HomeScreen(
+                onOpenTitle: (_, _) {},
+                onOpenBrowse: (_) {},
+                onCommand: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(RefreshIndicator), findsOneWidget);
+      expect(spyCatalog.refreshCalls, 0);
+
+      await tester.fling(
+        find.byType(SingleChildScrollView).first,
+        const Offset(0, 320),
+        900,
+      );
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+
+      expect(spyCatalog.refreshCalls, greaterThanOrEqualTo(1));
+    });
+
+    testWidgets('klik kartu Nonton Sesuai Suasana membuka pencarian mood', (
+      tester,
+    ) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
-      BrowsePreset? opened;
+      String? moodQuery;
       await tester.pumpWidget(
         pumpWithDb(
           HomeScreen(
             onOpenTitle: (_, _) {},
-            onOpenBrowse: (preset) => opened = preset,
+            onOpenBrowse: (_) {},
+            onSearchSubmitted: (q) => moodQuery = q,
             onCommand: (_) {},
           ),
         ),
       );
       await tester.pumpAndSettle();
 
-      final target = find.text('Sedang Tren').last;
+      final target = find.text('Santai Malam Ini');
       await tester.ensureVisible(target);
       await tester.tap(target);
       await tester.pump();
-      expect(opened, BrowsePreset.trending);
+      expect(moodQuery, 'Drama');
     });
   });
 
@@ -207,11 +253,11 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(
-        find.text('Tidak ada hasil untuk "zzzznothing"'),
+        find.text('Belum ketemu untuk "zzzznothing"'),
         findsOneWidget,
       );
-      expect(find.text('Muat ulang'), findsOneWidget);
-      expect(find.text('Bersihkan'), findsOneWidget);
+      expect(find.text('Reset pencarian'), findsOneWidget);
+      expect(find.text('SARAN JUDUL MIRIP'), findsOneWidget);
     });
 
     testWidgets('klik kartu membuka detail', (tester) async {
@@ -258,7 +304,9 @@ void main() {
   });
 
   group('DetailScreen (S04)', () {
-    testWidgets('menampilkan info film + daftar stream', (tester) async {
+    testWidgets('menampilkan info film, baris aksi, tab detail & tanpa nama provider', (
+      tester,
+    ) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -271,17 +319,18 @@ void main() {
 
       expect(find.text('Dune: Part Two'), findsWidgets);
       expect(find.textContaining('2024'), findsWidgets);
-      expect(find.text('8,5 / 10'), findsOneWidget);
-      expect(find.text('Putar'), findsWidgets);
-      expect(find.text('Unduh'), findsWidgets);
-      expect(
-        find.text('Dune: Part Two 1080p HEVC'),
-        findsOneWidget,
-      );
-      expect(find.text('Dune: Part Two 720p H.264'), findsOneWidget);
+      expect(find.text('★ 8.5'), findsWidgets);
+      expect(find.text('Putar Film'), findsOneWidget);
+      expect(find.text('Watchlist'), findsOneWidget);
+      expect(find.text('Unduh'), findsOneWidget);
+      expect(find.text('Bagikan'), findsOneWidget);
+      expect(find.text('Trailer'), findsOneWidget);
+      expect(find.text('Detail & Info'), findsOneWidget);
+      expect(find.text('Mirip Ini'), findsOneWidget);
+      expect(find.text('MovieBox'), findsNothing);
     });
 
-    testWidgets('tombol Selengkapnya membuka dialog sinopsis', (tester) async {
+    testWidgets('tab Mirip Ini menampilkan judul rekomendasi', (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -292,18 +341,12 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Selengkapnya'));
+      await tester.tap(find.text('Mirip Ini'));
       await tester.pumpAndSettle();
-      // Sinopsis tampil di dialog (dan sudah ada versi terpotong di header).
-      expect(find.textContaining('Paul Atreides bersatu'), findsWidgets);
-      expect(find.text('Tutup'), findsOneWidget);
-
-      await tester.tap(find.text('Tutup'));
-      await tester.pumpAndSettle();
-      expect(find.textContaining('Paul Atreides bersatu'), findsOneWidget);
+      expect(find.text('Interstellar'), findsWidgets);
     });
 
-    testWidgets('toggle Favorit mengubah daftar favorit', (tester) async {
+    testWidgets('toggle Watchlist mengubah daftar favorit', (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -317,19 +360,20 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Tambah Favorit'));
+      await tester.tap(find.text('Watchlist'));
       await tester.pumpAndSettle();
       expect(await repo.isFavorite('moviebox', 'mb-film-dune-2'), isTrue);
       expect((await repo.listFavorites()).length, 1);
-      expect(find.text('Favorit'), findsOneWidget);
 
-      await tester.tap(find.text('Favorit'));
+      await tester.tap(find.text('Watchlist'));
       await tester.pumpAndSettle();
       expect(await repo.isFavorite('moviebox', 'mb-film-dune-2'), isFalse);
       expect(await repo.listFavorites(), isEmpty);
     });
 
-    testWidgets('serial menampilkan season + episode', (tester) async {
+    testWidgets('serial menampilkan tab Episode dengan daftar episode', (
+      tester,
+    ) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -352,12 +396,12 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Breaking Bad'), findsWidgets);
-      expect(find.text('Episode 1'), findsOneWidget);
-      expect(find.text('Episode 2'), findsOneWidget);
-      expect(find.textContaining('1080p'), findsWidgets);
+      expect(find.text('Episode'), findsOneWidget);
+      expect(find.textContaining('Episode 1'), findsWidgets);
+      expect(find.textContaining('Episode 2'), findsWidgets);
     });
 
-    testWidgets('MovieBox default ke 480p dan 4KHDHub tetap muat subtitle MovieBox', (
+    testWidgets('Putar instan: MovieBox default ke 480p dan 4KHDHub otomatis muat subtitle Indo', (
       tester,
     ) async {
       tester.view.physicalSize = const Size(1280, 800);
@@ -365,6 +409,7 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
 
       final customCatalog = _TestCustomCatalogService();
+      PlaybackSource? playedSource;
       const mbTitle = Title(
         provider: 'moviebox',
         subjectId: 'mb-indo-1',
@@ -383,23 +428,25 @@ void main() {
           child: MaterialApp(
             theme: pilemTheme,
             home: Scaffold(
-              body: DetailScreen(title: mbTitle, onPlay: (_) {}),
+              body: DetailScreen(
+                title: mbTitle,
+                onPlay: (src) => playedSource = src,
+              ),
             ),
           ),
         ),
       );
       await tester.pumpAndSettle();
 
-      // Buka dialog Pilih Kualitas — 480p tampil pertama & bertanda Full (Non-VIP) + centang default.
-      await tester.tap(find.text('Putar').first);
+      // Ketuk Putar Film langsung memutar 480p (Full Non-VIP) tanpa dialog.
+      await tester.tap(find.text('Putar Film'));
       await tester.pumpAndSettle();
-      expect(find.text('Pilih Kualitas'), findsOneWidget);
-      expect(find.textContaining('Full (Non-VIP)'), findsOneWidget);
-      expect(find.textContaining('Preview 15 mnt (Non-VIP)'), findsOneWidget);
-      await tester.tap(find.text('Batal'));
-      await tester.pumpAndSettle();
+      expect(playedSource, isNotNull);
+      expect(playedSource!.url, 'https://cdn.local/480.mp4');
+      expect(playedSource!.selectedSubtitle?.language, 'id');
 
-      // Uji 4KHDHub: walau resourceId null, tetap panggil getSubtitles dan tampilkan "Dari MovieBox".
+      // Uji 4KHDHub: walau resourceId null, tetap otomatis muat subtitle Indo.
+      playedSource = null;
       const khTitle = Title(
         provider: '4khdhub',
         subjectId: '/movie/inception-2010',
@@ -419,7 +466,7 @@ void main() {
               body: DetailScreen(
                 key: const ValueKey('kh'),
                 title: khTitle,
-                onPlay: (_) {},
+                onPlay: (src) => playedSource = src,
               ),
             ),
           ),
@@ -427,13 +474,23 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Putar').first);
+      await tester.tap(find.text('Putar Film'));
       await tester.pumpAndSettle();
-      expect(find.text('Pilih Subtitle'), findsOneWidget);
-      expect(find.text('Indonesia — SRT'), findsOneWidget);
-      expect(find.textContaining('Dari MovieBox'), findsWidgets);
+      expect(playedSource, isNotNull);
+      expect(playedSource!.url, 'https://cdn.local/inception.mkv');
+      expect(playedSource!.selectedSubtitle?.name, 'Indonesia — SRT');
     });
   });
+}
+
+class _RefreshSpyCatalogService extends FakeCatalogService {
+  int refreshCalls = 0;
+
+  @override
+  Future<List<Title>> refreshBrowse(BrowsePreset preset) async {
+    refreshCalls++;
+    return super.refreshBrowse(preset);
+  }
 }
 
 class _TestCustomCatalogService extends FakeCatalogService {

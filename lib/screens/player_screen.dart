@@ -120,6 +120,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   double _lastVolume = 0.8;
   bool _isFullScreen = false;
   bool _touchLocked = false;
+  bool _settingsMenuOpen = false;
+  String? _expandedSettingsSection;
   PlayerAspectMode _aspectMode = PlayerAspectMode.fit;
   double _brightness = 0.5;
   bool _brightnessModified = false;
@@ -317,8 +319,33 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   }
 
   void _toggleTouchLock() {
-    setState(() => _touchLocked = !_touchLocked);
+    setState(() {
+      _touchLocked = !_touchLocked;
+      if (_touchLocked) _settingsMenuOpen = false;
+    });
     _showControls();
+  }
+
+  void _toggleSettingsMenu() {
+    setState(() {
+      _settingsMenuOpen = !_settingsMenuOpen;
+      if (_settingsMenuOpen) {
+        _expandedSettingsSection = null;
+        _hideTimer?.cancel();
+      } else {
+        _expandedSettingsSection = null;
+        _scheduleHideControls();
+      }
+    });
+  }
+
+  void _closeSettingsMenu() {
+    if (!_settingsMenuOpen) return;
+    setState(() {
+      _settingsMenuOpen = false;
+      _expandedSettingsSection = null;
+    });
+    _scheduleHideControls();
   }
 
   void _showHud(
@@ -867,11 +894,18 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         _downloadSubtitleOpen) {
       return false;
     }
+    if (playback.duration >= const Duration(seconds: 60)) {
+      final remaining = playback.duration - playback.position;
+      if (remaining > const Duration(seconds: 60) &&
+          _nextEpisodeDismissedForKey == epKey) {
+        _nextEpisodeDismissedForKey = null;
+      }
+    }
     if (_nextEpisodeDismissedForKey == epKey) return false;
     if (playback.isCompleted) return true;
     if (playback.duration >= const Duration(seconds: 60)) {
       final remaining = playback.duration - playback.position;
-      return remaining <= const Duration(seconds: 30) &&
+      return remaining <= const Duration(seconds: 60) &&
           playback.position < playback.duration;
     }
     return false;
@@ -932,21 +966,31 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       }
     });
 
-    return Scaffold(
-      backgroundColor: Colors.black,
-      body: PopScope(
-        canPop: !_downloadSubtitleOpen,
-        onPopInvokedWithResult: (didPop, _) {
-          if (!didPop && _downloadSubtitleOpen) {
-            _closeDownloadSubtitlePanel();
-            return;
-          }
-          // Simpan posisi terakhir (tombol kembali sistem / gesture).
-          // Dilewati bila pop berasal dari tombol tutup (_close sudah stop).
-          if (didPop && !_isClosing) {
-            unawaited(service.stop());
-          }
-        },
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.keyF): () =>
+            unawaited(_toggleFullScreen()),
+        const SingleActivator(LogicalKeyboardKey.keyM): _toggleMute,
+      },
+      child: Scaffold(
+        backgroundColor: Colors.black,
+        body: PopScope(
+          canPop: !_downloadSubtitleOpen && !_settingsMenuOpen,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop && _settingsMenuOpen) {
+              _closeSettingsMenu();
+              return;
+            }
+            if (!didPop && _downloadSubtitleOpen) {
+              _closeDownloadSubtitlePanel();
+              return;
+            }
+            // Simpan posisi terakhir (tombol kembali sistem / gesture).
+            // Dilewati bila pop berasal dari tombol tutup (_close sudah stop).
+            if (didPop && !_isClosing) {
+              unawaited(service.stop());
+            }
+          },
         child: MouseRegion(
           onHover: (_) => _showControls(),
           child: Stack(
@@ -987,7 +1031,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                   ),
                 ),
               ),
-              if (_controlsVisible && compact && _touchLocked)
+              if (_controlsVisible && _touchLocked)
                 Positioned(
                   top: 16,
                   left: 0,
@@ -1030,16 +1074,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                     ),
                   ),
                 ),
-              if (_controlsVisible && !(compact && _touchLocked)) ...[
+              if (_controlsVisible && !_touchLocked) ...[
                 Positioned(
                   top: 0,
                   left: 0,
                   right: 0,
                   child: _buildHeader(source, compact: compact),
                 ),
-                if (compact && !playback.hasError)
+                if (!playback.hasError && !playback.isLoading)
                   Center(
-                    child: _buildMobileCenterControls(playback),
+                    child: _buildCenterControls(playback, compact: compact),
                   ),
                 Positioned(
                   left: 0,
@@ -1050,6 +1094,71 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                     service,
                     compact: compact,
                     preferredAudioLanguage: preferredAudioLang,
+                  ),
+                ),
+              ],
+              if (_settingsMenuOpen && !_touchLocked) ...[
+                Positioned.fill(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: _closeSettingsMenu,
+                    child: const ColoredBox(color: Colors.transparent),
+                  ),
+                ),
+                Positioned(
+                  left: compact ? 16 : 120,
+                  bottom: compact ? 64 : 74,
+                  child: SafeArea(
+                    top: false,
+                    child: _PlayerSettingsMenu(
+                      playback: playback,
+                      source: source,
+                      compact: compact,
+                      expandedSection: _expandedSettingsSection,
+                      preferredAudioLanguage: preferredAudioLang,
+                      onToggleSection: (sec) {
+                        setState(() {
+                          _expandedSettingsSection =
+                              _expandedSettingsSection == sec ? null : sec;
+                        });
+                      },
+                      onSelectRate: (rate) {
+                        unawaited(service.setRate(rate));
+                        _closeSettingsMenu();
+                      },
+                      onSelectQuality: (opt) {
+                        unawaited(service.selectQuality(opt));
+                        _closeSettingsMenu();
+                      },
+                      onSelectAudio: (track) {
+                        unawaited(service.selectAudioTrack(track));
+                        _closeSettingsMenu();
+                      },
+                      onOpenAudioDefault: () {
+                        _closeSettingsMenu();
+                        unawaited(_openAudioLanguagePreferenceDialog(service));
+                      },
+                      onSelectSubtitle: (track) {
+                        unawaited(service.selectSubtitle(track));
+                        _closeSettingsMenu();
+                      },
+                      onSelectEmbeddedSubtitle: (track) {
+                        unawaited(service.selectEmbeddedSubtitle(track));
+                        _closeSettingsMenu();
+                      },
+                      onDownloadOnlineSubtitle: () {
+                        _closeSettingsMenu();
+                        _openDownloadSubtitlePanel();
+                      },
+                      onLoadLocalSubtitle: () {
+                        _closeSettingsMenu();
+                        unawaited(_openLoadLocalSubtitleDialog());
+                      },
+                      onCustomizeSubtitle: () {
+                        _closeSettingsMenu();
+                        unawaited(_openSubtitleSettings(compact: compact));
+                      },
+                    ),
                   ),
                 ),
               ],
@@ -1122,6 +1231,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             ],
           ),
         ),
+      ),
       ),
     );
   }
@@ -1298,80 +1408,92 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                 ),
               ),
             ),
-            if (compact)
-              IconButton(
-                tooltip: 'Kunci sentuh',
-                onPressed: _toggleTouchLock,
-                icon: const Icon(
-                  Icons.lock_outline,
-                  color: PilemColors.text,
-                ),
+            IconButton(
+              tooltip: 'Kunci sentuh',
+              onPressed: _toggleTouchLock,
+              icon: const Icon(
+                Icons.lock_outline,
+                color: PilemColors.text,
               ),
+            ),
           ],
         ),
       ),
     );
   }
 
-  Widget _buildMobileCenterControls(PlaybackState playback) {
+  Widget _buildCenterControls(PlaybackState playback, {required bool compact}) {
+    final sideSize = compact ? 46.0 : 54.0;
+    final mainSize = compact ? 60.0 : 70.0;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        PilemBounceTap(
-          onTap: () => _seekRelative(-10),
-          child: Container(
-            width: 48,
-            height: 48,
-            decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.45),
-              shape: BoxShape.circle,
-              border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
-            ),
-            child: const Icon(
-              Icons.replay_10,
-              color: PilemColors.text,
-              size: 24,
-            ),
-          ),
-        ),
-        const SizedBox(width: 28),
-        PilemBounceTap(
-          onTap: _togglePlayPause,
-          child: Container(
-            width: 60,
-            height: 60,
-            decoration: BoxDecoration(
-              color: PilemColors.accent.withValues(alpha: 0.92),
-              shape: BoxShape.circle,
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.45),
-                  blurRadius: 18,
-                ),
-              ],
-            ),
-            child: Icon(
-              playback.isPlaying ? Icons.pause : Icons.play_arrow,
-              color: PilemColors.onAccent,
-              size: 32,
+        Tooltip(
+          message: 'Mundur 10 detik',
+          child: PilemBounceTap(
+            onTap: () => _seekRelative(-10),
+            child: Container(
+              width: sideSize,
+              height: sideSize,
+              decoration: BoxDecoration(
+                color: PilemColors.bg.withValues(alpha: 0.56),
+                shape: BoxShape.circle,
+                border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
+              ),
+              child: Icon(
+                Icons.replay_10_rounded,
+                color: PilemColors.text,
+                size: compact ? 24 : 26,
+              ),
             ),
           ),
         ),
-        const SizedBox(width: 28),
-        PilemBounceTap(
-          onTap: () => _seekRelative(10),
-          child: Container(
-            width: 48,
-            height: 48,
-            decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.45),
-              shape: BoxShape.circle,
-              border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
+        SizedBox(width: compact ? 26 : 34),
+        Tooltip(
+          message: playback.isPlaying ? 'Jeda' : 'Putar',
+          child: PilemBounceTap(
+            onTap: _togglePlayPause,
+            child: Container(
+              width: mainSize,
+              height: mainSize,
+              decoration: BoxDecoration(
+                color: PilemColors.accent,
+                shape: BoxShape.circle,
+                boxShadow: [
+                  BoxShadow(
+                    color: PilemColors.accent.withValues(alpha: 0.42),
+                    blurRadius: 24,
+                  ),
+                ],
+              ),
+              child: Icon(
+                playback.isPlaying
+                    ? Icons.pause_rounded
+                    : Icons.play_arrow_rounded,
+                color: PilemColors.onAccent,
+                size: compact ? 32 : 38,
+              ),
             ),
-            child: const Icon(
-              Icons.forward_10,
-              color: PilemColors.text,
-              size: 24,
+          ),
+        ),
+        SizedBox(width: compact ? 26 : 34),
+        Tooltip(
+          message: 'Maju 10 detik',
+          child: PilemBounceTap(
+            onTap: () => _seekRelative(10),
+            child: Container(
+              width: sideSize,
+              height: sideSize,
+              decoration: BoxDecoration(
+                color: PilemColors.bg.withValues(alpha: 0.56),
+                shape: BoxShape.circle,
+                border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
+              ),
+              child: Icon(
+                Icons.forward_10_rounded,
+                color: PilemColors.text,
+                size: compact ? 24 : 26,
+              ),
             ),
           ),
         ),
@@ -1388,6 +1510,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     final durationSeconds = playback.duration.inSeconds;
     final max = durationSeconds > 0 ? durationSeconds.toDouble() : 1.0;
     final value = playback.position.inSeconds.toDouble().clamp(0.0, max);
+    final hasNext = playback.nextEpisode != null;
+
     return Container(
       decoration: const BoxDecoration(
         gradient: LinearGradient(
@@ -1396,7 +1520,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           colors: [Colors.black87, Colors.transparent],
         ),
       ),
-      padding: EdgeInsets.fromLTRB(16, compact ? 18 : 32, 16, 12),
+      padding: EdgeInsets.fromLTRB(16, compact ? 18 : 28, 16, 12),
       child: SafeArea(
         top: false,
         child: Column(
@@ -1408,7 +1532,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                   playback.positionLabel,
                   style: const TextStyle(
                     color: PilemColors.text,
-                    fontSize: 13,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
                   ),
                 ),
                 Expanded(
@@ -1417,7 +1542,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                     min: 0,
                     max: max,
                     activeColor: PilemColors.accent,
-                    inactiveColor: PilemColors.border,
+                    inactiveColor: Colors.white.withValues(alpha: 0.28),
                     onChanged: (next) {
                       unawaited(
                         service.seek(Duration(seconds: next.round())),
@@ -1429,302 +1554,142 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                   playback.durationLabel,
                   style: const TextStyle(
                     color: PilemColors.textMuted,
-                    fontSize: 13,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
                   ),
                 ),
               ],
             ),
-            if (compact)
-              Row(
-                children: [
-                  Expanded(
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
+            Row(
+              children: [
+                // 1. Berikutnya
+                InkWell(
+                  key: const ValueKey('player-next-episode-btn'),
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: playback.isLoadingNextEpisode
+                      ? null
+                      : () {
+                          if (hasNext) {
+                            unawaited(_handlePlayNextEpisode(service));
+                          } else {
+                            _showHud(
+                              Icons.info_outline_rounded,
+                              'Tidak ada episode berikutnya',
+                            );
+                          }
+                        },
+                  child: Container(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: compact ? 9 : 12,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xE6262C2E),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: PilemColors.border),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.skip_next_rounded,
+                          size: 16,
+                          color: hasNext
+                              ? PilemColors.accent
+                              : PilemColors.textMuted,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          'Berikutnya',
+                          style: TextStyle(
+                            color: hasNext
+                                ? PilemColors.text
+                                : PilemColors.textMuted,
+                            fontSize: compact ? 12 : 13,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                // 2. Pengaturan (tombol gerigi terpadu)
+                Tooltip(
+                  message: 'Pengaturan putar',
+                  child: InkWell(
+                    key: const ValueKey('player-settings-btn'),
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: _toggleSettingsMenu,
+                    child: Container(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: compact ? 9 : 12,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: _settingsMenuOpen
+                            ? PilemColors.accent
+                            : const Color(0xE6262C2E),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: _settingsMenuOpen
+                              ? PilemColors.accent
+                              : PilemColors.border,
+                        ),
+                      ),
                       child: Row(
+                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          if (playback.nextEpisode != null) ...[
-                            InkWell(
-                              key: const ValueKey('player-next-episode-btn'),
-                              borderRadius: BorderRadius.circular(
-                                PilemColors.radiusSm,
-                              ),
-                              onTap: playback.isLoadingNextEpisode
-                                  ? null
-                                  : () => _handlePlayNextEpisode(service),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                  vertical: 6,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: PilemColors.surfaceRaised,
-                                  borderRadius: BorderRadius.circular(
-                                    PilemColors.radiusSm,
-                                  ),
-                                  border: Border.all(
-                                    color: PilemColors.border,
-                                  ),
-                                ),
-                                child: const Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      Icons.skip_next,
-                                      size: 16,
-                                      color: PilemColors.accent,
-                                    ),
-                                    SizedBox(width: 4),
-                                    Text(
-                                      'Berikutnya',
-                                      style: TextStyle(
-                                        color: PilemColors.text,
-                                        fontSize: 13,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
+                          Icon(
+                            Icons.settings_outlined,
+                            size: 15,
+                            color: _settingsMenuOpen
+                                ? PilemColors.onAccent
+                                : PilemColors.accent,
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            'Pengaturan',
+                            style: TextStyle(
+                              color: _settingsMenuOpen
+                                  ? PilemColors.onAccent
+                                  : PilemColors.text,
+                              fontSize: compact ? 12 : 13,
+                              fontWeight: FontWeight.w700,
                             ),
-                            const SizedBox(width: 8),
-                          ],
-                          _RateMenu(
-                            rate: playback.rate,
-                            onSelected: service.setRate,
-                          ),
-                          const SizedBox(width: 8),
-                          _QualityMenu(
-                            label: playback.qualityLabel,
-                            options: playback.qualityOptions,
-                            selected: playback.selectedQuality,
-                            switching: playback.isSwitchingQuality,
-                            onSelected: (option) {
-                              unawaited(service.selectQuality(option));
-                              _showControls();
-                            },
-                            onMenuOpened: () => _hideTimer?.cancel(),
-                            onMenuClosed: _scheduleHideControls,
-                          ),
-                          const SizedBox(width: 8),
-                          _AudioMenu(
-                            label: playback.audioLabel,
-                            audioTracks: playback.audioTracks,
-                            selected: playback.selectedAudioTrack,
-                            preferredAudioLanguage: preferredAudioLanguage,
-                            onSelectedTrack: (track) {
-                              unawaited(service.selectAudioTrack(track));
-                              _showControls();
-                            },
-                            onOpenDefaultPreference: () => unawaited(
-                              _openAudioLanguagePreferenceDialog(service),
-                            ),
-                            onMenuOpened: () => _hideTimer?.cancel(),
-                            onMenuClosed: _scheduleHideControls,
-                          ),
-                          const SizedBox(width: 8),
-                          _SubtitleMenu(
-                            source: playback.source ?? widget.source,
-                            selected: playback.selectedSubtitle,
-                            embeddedSubtitles: playback.embeddedSubtitles,
-                            selectedEmbedded: playback.selectedEmbeddedSubtitle,
-                            enabled: playback.subtitlesEnabled,
-                            onSelected: service.selectSubtitle,
-                            onSelectedEmbedded: (t) =>
-                                unawaited(service.selectEmbeddedSubtitle(t)),
-                            onDownloadOnline: _openDownloadSubtitlePanel,
-                            onLoadLocal: () =>
-                                unawaited(_openLoadLocalSubtitleDialog()),
-                            onCustomize: () =>
-                                unawaited(_openSubtitleSettings(compact: compact)),
-                            onMenuOpened: () => _hideTimer?.cancel(),
-                            onMenuClosed: _scheduleHideControls,
-                          ),
-                          const SizedBox(width: 8),
-                          _AspectRatioMenu(
-                            mode: _aspectMode,
-                            onSelected: _selectAspectMode,
-                            onMenuOpened: () => _hideTimer?.cancel(),
-                            onMenuClosed: _scheduleHideControls,
                           ),
                         ],
                       ),
                     ),
                   ),
-                  TextButton(
-                    onPressed: _close,
-                    child: const Text(
-                      'Tutup',
-                      style: TextStyle(color: PilemColors.text),
-                    ),
+                ),
+                const SizedBox(width: 8),
+                // 3. Chip rasio aspek (Auto)
+                _AspectRatioMenu(
+                  mode: _aspectMode,
+                  onSelected: _selectAspectMode,
+                  onMenuOpened: () => _hideTimer?.cancel(),
+                  onMenuClosed: _scheduleHideControls,
+                ),
+                const Spacer(),
+                // 4. Tutup di kanan bawah
+                TextButton(
+                  onPressed: _close,
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size(0, 34),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
                   ),
-                ],
-              )
-            else
-              Row(
-                children: [
-                  IconButton(
-                    tooltip: playback.isPlaying ? 'Jeda' : 'Putar',
-                    onPressed: _togglePlayPause,
-                    icon: Icon(
-                      playback.isPlaying
-                          ? Icons.pause_circle_filled
-                          : Icons.play_circle_filled,
-                      color: PilemColors.accent,
-                      size: 36,
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Mundur 10 detik',
-                    onPressed: () => _seekRelative(-10),
-                    icon: const Icon(
-                      Icons.replay_10,
+                  child: const Text(
+                    'Tutup',
+                    style: TextStyle(
                       color: PilemColors.text,
-                      size: 24,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 13,
                     ),
                   ),
-                  IconButton(
-                    tooltip: 'Maju 10 detik',
-                    onPressed: () => _seekRelative(10),
-                    icon: const Icon(
-                      Icons.forward_10,
-                      color: PilemColors.text,
-                      size: 24,
-                    ),
-                  ),
-                  if (playback.nextEpisode != null)
-                    IconButton(
-                      key: const ValueKey('player-next-episode-btn'),
-                      tooltip:
-                          'Episode berikutnya (${playback.nextEpisode!.shortLabel})',
-                      onPressed: playback.isLoadingNextEpisode
-                          ? null
-                          : () => _handlePlayNextEpisode(service),
-                      icon: const Icon(
-                        Icons.skip_next,
-                        color: PilemColors.text,
-                        size: 26,
-                      ),
-                    ),
-                  const SizedBox(width: 4),
-                  IconButton(
-                    tooltip: playback.volume == 0 ? 'Bunyikan' : 'Bisukan',
-                    onPressed: _toggleMute,
-                    icon: Icon(
-                      playback.volume == 0
-                          ? Icons.volume_off_outlined
-                          : Icons.volume_up_outlined,
-                      color: PilemColors.text,
-                      size: 20,
-                    ),
-                  ),
-                  SizedBox(
-                    width: 120,
-                    child: Slider(
-                      value: playback.volume,
-                      min: 0,
-                      max: 1,
-                      activeColor: PilemColors.accent,
-                      inactiveColor: PilemColors.border,
-                      onChanged: (next) {
-                        if (next > 0) _lastVolume = next;
-                        unawaited(service.setVolume(next));
-                      },
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: [
-                          _RateMenu(
-                            rate: playback.rate,
-                            onSelected: service.setRate,
-                          ),
-                          const SizedBox(width: 8),
-                          _QualityMenu(
-                            label: playback.qualityLabel,
-                            options: playback.qualityOptions,
-                            selected: playback.selectedQuality,
-                            switching: playback.isSwitchingQuality,
-                            onSelected: (option) {
-                              unawaited(service.selectQuality(option));
-                              _showControls();
-                            },
-                            onMenuOpened: () => _hideTimer?.cancel(),
-                            onMenuClosed: _scheduleHideControls,
-                          ),
-                          const SizedBox(width: 8),
-                          _AudioMenu(
-                            label: playback.audioLabel,
-                            audioTracks: playback.audioTracks,
-                            selected: playback.selectedAudioTrack,
-                            preferredAudioLanguage: preferredAudioLanguage,
-                            onSelectedTrack: (track) {
-                              unawaited(service.selectAudioTrack(track));
-                              _showControls();
-                            },
-                            onOpenDefaultPreference: () => unawaited(
-                              _openAudioLanguagePreferenceDialog(service),
-                            ),
-                            onMenuOpened: () => _hideTimer?.cancel(),
-                            onMenuClosed: _scheduleHideControls,
-                          ),
-                          const SizedBox(width: 8),
-                          _SubtitleMenu(
-                            source: playback.source ?? widget.source,
-                            selected: playback.selectedSubtitle,
-                            embeddedSubtitles: playback.embeddedSubtitles,
-                            selectedEmbedded: playback.selectedEmbeddedSubtitle,
-                            enabled: playback.subtitlesEnabled,
-                            onSelected: service.selectSubtitle,
-                            onSelectedEmbedded: (t) =>
-                                unawaited(service.selectEmbeddedSubtitle(t)),
-                            onDownloadOnline: _openDownloadSubtitlePanel,
-                            onLoadLocal: () =>
-                                unawaited(_openLoadLocalSubtitleDialog()),
-                            onCustomize: () => unawaited(
-                              _openSubtitleSettings(compact: compact),
-                            ),
-                            onMenuOpened: () => _hideTimer?.cancel(),
-                            onMenuClosed: _scheduleHideControls,
-                          ),
-                          const SizedBox(width: 8),
-                          _AspectRatioMenu(
-                            mode: _aspectMode,
-                            onSelected: _selectAspectMode,
-                            onMenuOpened: () => _hideTimer?.cancel(),
-                            onMenuClosed: _scheduleHideControls,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  if (isDesktopPlatform) ...[
-                    IconButton(
-                      tooltip: _isFullScreen
-                          ? 'Keluar layar penuh'
-                          : 'Layar penuh',
-                      onPressed: _toggleFullScreen,
-                      icon: Icon(
-                        _isFullScreen
-                            ? Icons.fullscreen_exit
-                            : Icons.fullscreen,
-                        color: PilemColors.text,
-                        size: 22,
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-                  ],
-                  TextButton(
-                    onPressed: _close,
-                    child: const Text(
-                      'Tutup',
-                      style: TextStyle(color: PilemColors.text),
-                    ),
-                  ),
-                ],
-              ),
+                ),
+              ],
+            ),
           ],
         ),
       ),
@@ -1841,95 +1806,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   }
 }
 
-/// Menu pemilih kecepatan putar (0.5x–2x).
-class _RateMenu extends StatelessWidget {
-  const _RateMenu({required this.rate, required this.onSelected});
-
-  final double rate;
-  final ValueChanged<double> onSelected;
-
-  @override
-  Widget build(BuildContext context) {
-    return PopupMenuButton<double>(
-      tooltip: 'Kecepatan',
-      initialValue: rate,
-      onSelected: onSelected,
-      itemBuilder: (context) {
-        return _playbackRates.map((option) {
-          final label = '${option}x';
-          return PopupMenuItem<double>(
-            value: option,
-            child: Row(
-              children: [
-                if (option == rate)
-                  const Icon(
-                    Icons.check,
-                    size: 18,
-                    color: PilemColors.accent,
-                  )
-                else
-                  const SizedBox(width: 18),
-                const SizedBox(width: 8),
-                Text(label),
-              ],
-            ),
-          );
-        }).toList();
-      },
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        decoration: BoxDecoration(
-          color: PilemColors.surfaceRaised,
-          borderRadius: BorderRadius.circular(PilemColors.radiusSm),
-          border: Border.all(color: PilemColors.border),
-        ),
-        child: Text(
-          '${rate}x',
-          style: const TextStyle(color: PilemColors.text, fontSize: 13),
-        ),
-      ),
-    );
-  }
-}
-
-enum _SubtitleChoiceKind {
-  off,
-  track,
-  embedded,
-  downloadOnline,
-  loadLocal,
-  customize,
-}
-
-class _SubtitleMenuChoice {
-  const _SubtitleMenuChoice.off()
-    : kind = _SubtitleChoiceKind.off,
-      track = null,
-      embedded = null;
-  const _SubtitleMenuChoice.track(this.track)
-    : kind = _SubtitleChoiceKind.track,
-      embedded = null;
-  const _SubtitleMenuChoice.embedded(this.embedded)
-    : kind = _SubtitleChoiceKind.embedded,
-      track = null;
-  const _SubtitleMenuChoice.downloadOnline()
-    : kind = _SubtitleChoiceKind.downloadOnline,
-      track = null,
-      embedded = null;
-  const _SubtitleMenuChoice.loadLocal()
-    : kind = _SubtitleChoiceKind.loadLocal,
-      track = null,
-      embedded = null;
-  const _SubtitleMenuChoice.customize()
-    : kind = _SubtitleChoiceKind.customize,
-      track = null,
-      embedded = null;
-
-  final _SubtitleChoiceKind kind;
-  final SubtitleTrack? track;
-  final mk.SubtitleTrack? embedded;
-}
-
 String _embeddedSubtitleLabel(mk.SubtitleTrack track) {
   final title = track.title?.trim();
   final lang = track.language?.trim();
@@ -1944,221 +1820,403 @@ String _embeddedSubtitleLabel(mk.SubtitleTrack track) {
   return 'Trek ${track.id}';
 }
 
-/// Menu pemilih subtitle: 'Mati', trek eksternal, trek bawaan video, unduh online, muat lokal, & atur tampilan.
-class _SubtitleMenu extends StatelessWidget {
-  const _SubtitleMenu({
+/// Panel menu gerigi terpadu di pemutar (`design.md`):
+/// Kecepatan Putar, Kualitas, Audio, dan Subtitle dalam satu menu lipat.
+class _PlayerSettingsMenu extends StatelessWidget {
+  const _PlayerSettingsMenu({
+    required this.playback,
     required this.source,
-    required this.selected,
-    required this.embeddedSubtitles,
-    required this.selectedEmbedded,
-    required this.enabled,
-    required this.onSelected,
-    required this.onSelectedEmbedded,
-    required this.onDownloadOnline,
-    required this.onLoadLocal,
-    required this.onCustomize,
-    this.onMenuOpened,
-    this.onMenuClosed,
+    required this.compact,
+    required this.expandedSection,
+    required this.preferredAudioLanguage,
+    required this.onToggleSection,
+    required this.onSelectRate,
+    required this.onSelectQuality,
+    required this.onSelectAudio,
+    required this.onOpenAudioDefault,
+    required this.onSelectSubtitle,
+    required this.onSelectEmbeddedSubtitle,
+    required this.onDownloadOnlineSubtitle,
+    required this.onLoadLocalSubtitle,
+    required this.onCustomizeSubtitle,
   });
 
+  final PlaybackState playback;
   final PlaybackSource source;
-  final SubtitleTrack? selected;
-  final List<mk.SubtitleTrack> embeddedSubtitles;
-  final mk.SubtitleTrack? selectedEmbedded;
-  final bool enabled;
-  final ValueChanged<SubtitleTrack?> onSelected;
-  final ValueChanged<mk.SubtitleTrack> onSelectedEmbedded;
-  final VoidCallback onDownloadOnline;
-  final VoidCallback onLoadLocal;
-  final VoidCallback onCustomize;
-  final VoidCallback? onMenuOpened;
-  final VoidCallback? onMenuClosed;
+  final bool compact;
+  final String? expandedSection;
+  final String preferredAudioLanguage;
+  final ValueChanged<String> onToggleSection;
+  final ValueChanged<double> onSelectRate;
+  final ValueChanged<VideoQualityOption> onSelectQuality;
+  final ValueChanged<mk.AudioTrack> onSelectAudio;
+  final VoidCallback onOpenAudioDefault;
+  final ValueChanged<SubtitleTrack?> onSelectSubtitle;
+  final ValueChanged<mk.SubtitleTrack> onSelectEmbeddedSubtitle;
+  final VoidCallback onDownloadOnlineSubtitle;
+  final VoidCallback onLoadLocalSubtitle;
+  final VoidCallback onCustomizeSubtitle;
 
   @override
   Widget build(BuildContext context) {
-    final activeLabel = !enabled
-        ? 'Subtitle'
-        : selected != null
-        ? selected!.name
-        : (selectedEmbedded != null
-              ? _embeddedSubtitleLabel(selectedEmbedded!)
-              : 'Subtitle');
-    return PopupMenuButton<_SubtitleMenuChoice>(
-      tooltip: 'Subtitle',
-      onOpened: onMenuOpened,
-      onCanceled: onMenuClosed,
-      onSelected: (choice) {
-        switch (choice.kind) {
-          case _SubtitleChoiceKind.off:
-            onSelected(null);
-          case _SubtitleChoiceKind.track:
-            onSelected(choice.track);
-          case _SubtitleChoiceKind.embedded:
-            if (choice.embedded != null) {
-              onSelectedEmbedded(choice.embedded!);
-            }
-          case _SubtitleChoiceKind.downloadOnline:
-            onDownloadOnline();
-          case _SubtitleChoiceKind.loadLocal:
-            onLoadLocal();
-          case _SubtitleChoiceKind.customize:
-            onCustomize();
-        }
-      },
-      itemBuilder: (context) {
-        final items = <PopupMenuEntry<_SubtitleMenuChoice>>[
-          PopupMenuItem<_SubtitleMenuChoice>(
-            value: const _SubtitleMenuChoice.off(),
-            child: Row(
-              children: [
-                if (!enabled)
-                  const Icon(
-                    Icons.check,
-                    size: 18,
-                    color: PilemColors.accent,
-                  )
-                else
-                  const SizedBox(width: 18),
-                const SizedBox(width: 8),
-                const Text('Mati'),
-              ],
-            ),
-          ),
-        ];
-        for (final track in source.subtitles) {
-          final active = enabled && selected?.url == track.url;
-          items.add(
-            PopupMenuItem<_SubtitleMenuChoice>(
-              value: _SubtitleMenuChoice.track(track),
-              child: Row(
-                children: [
-                  if (active)
-                    const Icon(
-                      Icons.check,
-                      size: 18,
-                      color: PilemColors.accent,
-                    )
-                  else
-                    const SizedBox(width: 18),
-                  const SizedBox(width: 8),
-                  Flexible(child: Text(track.name)),
-                ],
-              ),
-            ),
-          );
-        }
-        for (final track in embeddedSubtitles) {
-          final active = enabled && selectedEmbedded?.id == track.id;
-          items.add(
-            PopupMenuItem<_SubtitleMenuChoice>(
-              value: _SubtitleMenuChoice.embedded(track),
-              child: Row(
-                children: [
-                  if (active)
-                    const Icon(
-                      Icons.check,
-                      size: 18,
-                      color: PilemColors.accent,
-                    )
-                  else
-                    const SizedBox(width: 18),
-                  const SizedBox(width: 8),
-                  Flexible(
-                    child: Text('${_embeddedSubtitleLabel(track)} (Bawaan)'),
-                  ),
-                ],
-              ),
-            ),
-          );
-        }
-        items.add(const PopupMenuDivider());
-        items.add(
-          const PopupMenuItem<_SubtitleMenuChoice>(
-            value: _SubtitleMenuChoice.downloadOnline(),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.download_outlined,
-                  size: 18,
-                  color: PilemColors.accent,
-                ),
-                SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    'Unduh Subtitle',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-        items.add(
-          const PopupMenuItem<_SubtitleMenuChoice>(
-            value: _SubtitleMenuChoice.loadLocal(),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.folder_open_outlined,
-                  size: 18,
-                  color: PilemColors.accent,
-                ),
-                SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    'Muat file subtitle (.srt / .vtt)...',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-        items.add(
-          const PopupMenuItem<_SubtitleMenuChoice>(
-            value: _SubtitleMenuChoice.customize(),
-            child: Row(
-              children: [
-                Icon(Icons.tune, size: 18, color: PilemColors.accent),
-                SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    'Atur tampilan subtitle',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-        return items;
-      },
+    final activeSubLabel = !playback.subtitlesEnabled
+        ? 'Mati'
+        : playback.selectedSubtitle != null
+        ? playback.selectedSubtitle!.name
+        : (playback.selectedEmbeddedSubtitle != null
+              ? _embeddedSubtitleLabel(playback.selectedEmbeddedSubtitle!)
+              : 'Mati');
+    final activeAudioId =
+        playback.selectedAudioTrack?.id ?? playback.audioTracks.firstOrNull?.id;
+
+    return Material(
+      color: const Color(0xF8181B1C),
+      borderRadius: BorderRadius.circular(14),
+      elevation: 18,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        key: const ValueKey('player-settings-menu'),
+        width: compact ? 268 : 300,
+        constraints: BoxConstraints(maxHeight: compact ? 240 : 380),
         decoration: BoxDecoration(
-          color: PilemColors.surfaceRaised,
-          borderRadius: BorderRadius.circular(PilemColors.radiusSm),
-          border: Border.all(color: PilemColors.border),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: PilemColors.borderStrong),
         ),
+        clipBehavior: Clip.antiAlias,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // 1. Kecepatan Putar
+              _AccordionHeader(
+                title: 'Kecepatan Putar',
+                value: '${playback.rate}x',
+                expanded: expandedSection == 'speed',
+                onTap: () => onToggleSection('speed'),
+              ),
+              if (expandedSection == 'speed')
+                _AccordionBody(
+                  children: [
+                    for (final option in _playbackRates)
+                      _AccordionOption(
+                        label: '${option}x',
+                        selected: option == playback.rate,
+                        onTap: () => onSelectRate(option),
+                      ),
+                  ],
+                ),
+
+              // 2. Kualitas
+              _AccordionHeader(
+                title: 'Kualitas',
+                value: playback.qualityLabel,
+                expanded: expandedSection == 'quality',
+                onTap: () => onToggleSection('quality'),
+              ),
+              if (expandedSection == 'quality')
+                _AccordionBody(
+                  children: playback.qualityOptions.isEmpty
+                      ? const [
+                          Padding(
+                            padding: EdgeInsets.symmetric(
+                              horizontal: 20,
+                              vertical: 8,
+                            ),
+                            child: Text(
+                              'Hanya 1 kualitas tersedia',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: PilemColors.textMuted,
+                              ),
+                            ),
+                          ),
+                        ]
+                      : [
+                          for (final opt in playback.qualityOptions)
+                            _AccordionOption(
+                              label: opt.label,
+                              detail: opt.detail,
+                              selected: playback.selectedQuality?.id == opt.id,
+                              onTap: () => onSelectQuality(opt),
+                            ),
+                        ],
+                ),
+
+              // 3. Audio
+              _AccordionHeader(
+                title: 'Audio',
+                value: playback.audioLabel,
+                expanded: expandedSection == 'audio',
+                onTap: () => onToggleSection('audio'),
+              ),
+              if (expandedSection == 'audio')
+                _AccordionBody(
+                  children: [
+                    if (playback.audioTracks.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: 20,
+                          vertical: 8,
+                        ),
+                        child: Text(
+                          'Audio bawaan (1 trek)',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: PilemColors.textMuted,
+                          ),
+                        ),
+                      )
+                    else
+                      for (final track in playback.audioTracks)
+                        _AccordionOption(
+                          label: audioTrackLabel(track),
+                          detail: audioTrackDetail(track),
+                          selected: activeAudioId == track.id,
+                          onTap: () => onSelectAudio(track),
+                        ),
+                    const Divider(height: 8, color: PilemColors.border),
+                    _AccordionAction(
+                      icon: Icons.language_rounded,
+                      label:
+                          'Default: ${audioLanguageOptionLabel(preferredAudioLanguage)}',
+                      onTap: onOpenAudioDefault,
+                    ),
+                  ],
+                ),
+
+              // 4. Subtitle
+              _AccordionHeader(
+                title: 'Subtitle',
+                value: activeSubLabel,
+                expanded: expandedSection == 'subtitle',
+                onTap: () => onToggleSection('subtitle'),
+              ),
+              if (expandedSection == 'subtitle')
+                _AccordionBody(
+                  children: [
+                    _AccordionOption(
+                      label: 'Mati',
+                      selected: !playback.subtitlesEnabled,
+                      onTap: () => onSelectSubtitle(null),
+                    ),
+                    for (final track in source.subtitles)
+                      _AccordionOption(
+                        label: track.name,
+                        selected:
+                            playback.subtitlesEnabled &&
+                            playback.selectedSubtitle?.url == track.url,
+                        onTap: () => onSelectSubtitle(track),
+                      ),
+                    for (final track in playback.embeddedSubtitles)
+                      _AccordionOption(
+                        label: '${_embeddedSubtitleLabel(track)} (Bawaan)',
+                        selected:
+                            playback.subtitlesEnabled &&
+                            playback.selectedEmbeddedSubtitle?.id == track.id,
+                        onTap: () => onSelectEmbeddedSubtitle(track),
+                      ),
+                    const Divider(height: 8, color: PilemColors.border),
+                    _AccordionAction(
+                      icon: Icons.download_rounded,
+                      label: 'Unduh Subtitle',
+                      onTap: onDownloadOnlineSubtitle,
+                    ),
+                    _AccordionAction(
+                      icon: Icons.folder_open_outlined,
+                      label: 'Muat file subtitle (.srt / .vtt)...',
+                      onTap: onLoadLocalSubtitle,
+                    ),
+                    _AccordionAction(
+                      icon: Icons.tune_rounded,
+                      label: 'Atur tampilan subtitle',
+                      onTap: onCustomizeSubtitle,
+                    ),
+                  ],
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AccordionHeader extends StatelessWidget {
+  const _AccordionHeader({
+    required this.title,
+    required this.value,
+    required this.expanded,
+    required this.onTap,
+  });
+
+  final String title;
+  final String value;
+  final bool expanded;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         child: Row(
-          mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(
-              Icons.subtitles_outlined,
-              size: 18,
-              color: enabled ? PilemColors.accent : PilemColors.text,
+            Text(
+              title,
+              style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w800,
+                color: PilemColors.text,
+              ),
             ),
-            const SizedBox(width: 6),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 160),
+            const SizedBox(width: 10),
+            Expanded(
               child: Text(
-                activeLabel,
+                value,
+                textAlign: TextAlign.right,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: PilemColors.text, fontSize: 13),
+                style: const TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: PilemColors.textMuted,
+                ),
+              ),
+            ),
+            const SizedBox(width: 4),
+            Icon(
+              expanded
+                  ? Icons.keyboard_arrow_down_rounded
+                  : Icons.chevron_right_rounded,
+              size: 18,
+              color: expanded ? PilemColors.accent : PilemColors.textMuted2,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _AccordionBody extends StatelessWidget {
+  const _AccordionBody({required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.28),
+        border: const Border.symmetric(
+          horizontal: BorderSide(color: PilemColors.border),
+        ),
+      ),
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: children,
+      ),
+    );
+  }
+}
+
+class _AccordionOption extends StatelessWidget {
+  const _AccordionOption({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    this.detail,
+  });
+
+  final String label;
+  final String? detail;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      child: Container(
+        color: selected ? Colors.white.withValues(alpha: 0.08) : null,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        child: Row(
+          children: [
+            SizedBox(
+              width: 18,
+              child: selected
+                  ? const Icon(
+                      Icons.check_rounded,
+                      size: 16,
+                      color: PilemColors.accent,
+                    )
+                  : null,
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: PilemColors.text,
+                ),
+              ),
+            ),
+            if (detail != null && detail!.isNotEmpty) ...[
+              const SizedBox(width: 8),
+              Text(
+                detail!,
+                style: const TextStyle(
+                  fontSize: 11,
+                  color: PilemColors.textMuted,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _AccordionAction extends StatelessWidget {
+  const _AccordionAction({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        child: Row(
+          children: [
+            Icon(icon, size: 16, color: PilemColors.accent),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: PilemColors.text,
+                ),
               ),
             ),
           ],
@@ -2242,291 +2300,6 @@ class _PilemSubtitleOverlayState extends State<_PilemSubtitleOverlay> {
             style: widget.style,
             scale: widget.compact ? 0.85 : 1.0,
           ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Menu pemilih resolusi/kualitas video saat video sedang diputar.
-class _QualityMenu extends StatelessWidget {
-  const _QualityMenu({
-    required this.label,
-    required this.options,
-    required this.selected,
-    required this.switching,
-    required this.onSelected,
-    this.onMenuOpened,
-    this.onMenuClosed,
-  });
-
-  final String label;
-  final List<VideoQualityOption> options;
-  final VideoQualityOption? selected;
-  final bool switching;
-  final ValueChanged<VideoQualityOption> onSelected;
-  final VoidCallback? onMenuOpened;
-  final VoidCallback? onMenuClosed;
-
-  @override
-  Widget build(BuildContext context) {
-    return PopupMenuButton<VideoQualityOption>(
-      tooltip: 'Resolusi',
-      enabled: !switching,
-      onOpened: onMenuOpened,
-      onCanceled: onMenuClosed,
-      onSelected: onSelected,
-      itemBuilder: (context) {
-        if (options.isEmpty) {
-          return const [
-            PopupMenuItem<VideoQualityOption>(
-              enabled: false,
-              child: Text('Hanya 1 resolusi tersedia'),
-            ),
-          ];
-        }
-        return options.map((option) {
-          final active = selected?.id == option.id;
-          return PopupMenuItem<VideoQualityOption>(
-            value: option,
-            child: Row(
-              children: [
-                if (active)
-                  const Icon(
-                    Icons.check,
-                    size: 18,
-                    color: PilemColors.accent,
-                  )
-                else
-                  const SizedBox(width: 18),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        option.label,
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w600,
-                          color: PilemColors.text,
-                        ),
-                      ),
-                      if (option.detail != null)
-                        Text(
-                          option.detail!,
-                          style: const TextStyle(
-                            fontSize: 12,
-                            color: PilemColors.textMuted,
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          );
-        }).toList();
-      },
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        decoration: BoxDecoration(
-          color: PilemColors.surfaceRaised,
-          borderRadius: BorderRadius.circular(PilemColors.radiusSm),
-          border: Border.all(color: PilemColors.border),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (switching)
-              const SizedBox(
-                width: 14,
-                height: 14,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: PilemColors.accent,
-                ),
-              )
-            else
-              const Icon(
-                Icons.tune,
-                size: 15,
-                color: PilemColors.accent,
-              ),
-            const SizedBox(width: 6),
-              Text(
-                label,
-                style: const TextStyle(color: PilemColors.text, fontSize: 13),
-              ),
-            ],
-          ),
-        ),
-      );
-  }
-}
-
-/// Menu pemilih trek audio dan preferensi bahasa audio default.
-enum _AudioChoiceKind { track, defaultPreference }
-
-class _AudioMenuChoice {
-  const _AudioMenuChoice.track(this.track)
-    : kind = _AudioChoiceKind.track;
-  const _AudioMenuChoice.defaultPreference()
-    : kind = _AudioChoiceKind.defaultPreference,
-      track = null;
-
-  final _AudioChoiceKind kind;
-  final mk.AudioTrack? track;
-}
-
-class _AudioMenu extends StatelessWidget {
-  const _AudioMenu({
-    required this.label,
-    required this.audioTracks,
-    required this.selected,
-    required this.preferredAudioLanguage,
-    required this.onSelectedTrack,
-    required this.onOpenDefaultPreference,
-    this.onMenuOpened,
-    this.onMenuClosed,
-  });
-
-  final String label;
-  final List<mk.AudioTrack> audioTracks;
-  final mk.AudioTrack? selected;
-  final String preferredAudioLanguage;
-  final ValueChanged<mk.AudioTrack> onSelectedTrack;
-  final VoidCallback onOpenDefaultPreference;
-  final VoidCallback? onMenuOpened;
-  final VoidCallback? onMenuClosed;
-
-  @override
-  Widget build(BuildContext context) {
-    final activeId = selected?.id ?? audioTracks.firstOrNull?.id;
-    return PopupMenuButton<_AudioMenuChoice>(
-      key: const ValueKey('player-audio-menu'),
-      tooltip: 'Audio',
-      onOpened: onMenuOpened,
-      onCanceled: onMenuClosed,
-      onSelected: (choice) {
-        switch (choice.kind) {
-          case _AudioChoiceKind.track:
-            if (choice.track != null) {
-              onSelectedTrack(choice.track!);
-            }
-          case _AudioChoiceKind.defaultPreference:
-            onOpenDefaultPreference();
-        }
-      },
-      itemBuilder: (context) {
-        final items = <PopupMenuEntry<_AudioMenuChoice>>[];
-        if (audioTracks.isEmpty) {
-          items.add(
-            const PopupMenuItem<_AudioMenuChoice>(
-              enabled: false,
-              child: Text('Audio bawaan (1 trek)'),
-            ),
-          );
-        } else {
-          for (final track in audioTracks) {
-            final active = activeId == track.id;
-            final detail = audioTrackDetail(track);
-            items.add(
-              PopupMenuItem<_AudioMenuChoice>(
-                value: _AudioMenuChoice.track(track),
-                child: Row(
-                  children: [
-                    if (active)
-                      const Icon(
-                        Icons.check,
-                        size: 18,
-                        color: PilemColors.accent,
-                      )
-                    else
-                      const SizedBox(width: 18),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            audioTrackLabel(track),
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w600,
-                              color: PilemColors.text,
-                            ),
-                          ),
-                          if (detail != null)
-                            Text(
-                              detail,
-                              style: const TextStyle(
-                                fontSize: 12,
-                                color: PilemColors.textMuted,
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          }
-        }
-        items.add(const PopupMenuDivider());
-        items.add(
-          PopupMenuItem<_AudioMenuChoice>(
-            value: const _AudioMenuChoice.defaultPreference(),
-            child: Row(
-              children: [
-                const Icon(
-                  Icons.language,
-                  size: 18,
-                  color: PilemColors.accent,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    'Default: ${audioLanguageOptionLabel(preferredAudioLanguage)}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-        return items;
-      },
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        decoration: BoxDecoration(
-          color: PilemColors.surfaceRaised,
-          borderRadius: BorderRadius.circular(PilemColors.radiusSm),
-          border: Border.all(color: PilemColors.border),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.audiotrack_outlined,
-              size: 16,
-              color: audioTracks.length > 1
-                  ? PilemColors.accent
-                  : PilemColors.text,
-            ),
-            const SizedBox(width: 6),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 110),
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: PilemColors.text, fontSize: 13),
-              ),
-            ),
-          ],
         ),
       ),
     );

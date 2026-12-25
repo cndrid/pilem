@@ -23,8 +23,8 @@ import 'package:pilem/design/pilem_theme.dart';
 import 'package:pilem/models/catalog.dart';
 import 'package:pilem/screens/detail_screen.dart';
 import 'package:pilem/screens/downloads_screen.dart';
-import 'package:pilem/screens/favorites_screen.dart';
 import 'package:pilem/screens/history_screen.dart';
+import 'package:pilem/screens/library_screen.dart';
 import 'package:pilem/screens/player_screen.dart';
 import 'package:pilem/screens/search_screen.dart';
 import 'package:pilem/services/playback_service.dart';
@@ -209,9 +209,9 @@ void main() {
     expect(find.text('Beranda'), findsWidgets);
   }
 
-  /// Submit pencarian lewat ikon cari di top header → SearchScreen.
+  /// Submit pencarian lewat tab Cari di kapsul header → SearchScreen.
   Future<void> searchFromHeader(WidgetTester tester, String query) async {
-    await tester.tap(find.byTooltip('Cari film, serial, dan anime'));
+    await tester.tap(find.text('Cari').first);
     await tester.pumpAndSettle();
     expect(find.byType(SearchScreen), findsOneWidget);
     await tester.enterText(find.byType(TextField).first, query);
@@ -235,29 +235,10 @@ void main() {
     await searchFromHeader(tester, 'Dune');
     await openFirstResult(tester);
 
-    // Putar: dialog kualitas → dialog subtitle → Pemutar.
-    // (Tombol 'Putar' utama adalah yang pertama; baris stream di bawah
-    // juga punya tombol Putar per rilis.)
-    expect(find.text('Putar'), findsWidgets);
-    await tester.tap(find.text('Putar').first);
-    await tester.pumpAndSettle();
-    expect(find.text('Pilih Kualitas'), findsOneWidget);
-    await tester.tap(
-      find.descendant(
-        of: find.byType(AlertDialog),
-        matching: find.text('1080p'),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('Pilih Subtitle'), findsOneWidget);
-    await tester.tap(
-      find
-          .descendant(
-            of: find.byType(AlertDialog),
-            matching: find.text('Tanpa Subtitle'),
-          )
-          .first,
-    );
+    // Putar instan (maksimal dua ketukan): langsung memutar sumber terbaik
+    // tanpa dialog kualitas/subtitle yang memblokir.
+    expect(find.text('Putar Film'), findsOneWidget);
+    await tester.tap(find.text('Putar Film'));
     await tester.pumpAndSettle();
 
     expect(playback.playCalls, 1);
@@ -285,10 +266,9 @@ void main() {
       await searchFromHeader(tester, 'Dune');
       await openFirstResult(tester);
 
-      // Tombol 'Unduh' utama (baris stream di bawah juga punya tombol
-      // Unduh per rilis, tapi yang utama yang dipakai di sini).
+      // Tombol 'Unduh' di baris aksi Detail.
       expect(find.text('Unduh'), findsWidgets);
-      await tester.tap(find.widgetWithText(OutlinedButton, 'Unduh').first);
+      await tester.tap(find.text('Unduh').first);
       // I/O nyata (Directory.create + HttpClient) tidak jalan di zona
       // FakeAsync testWidgets — beri waktu lewat runAsync (zona async
       // nyata) supaya startDownload bisa membuat tugas.
@@ -378,16 +358,16 @@ void main() {
     expect(find.text('Belum ada riwayat tontonan'), findsOneWidget);
   });
 
-  testWidgets('toggle Favorit di Detail → muncul di layar Favorit',
+  testWidgets('toggle Watchlist di Detail → muncul di layar Perpustakaan',
       (tester) async {
     await pumpApp(tester);
 
     await searchFromHeader(tester, 'Dune');
     await openFirstResult(tester);
 
-    await tester.tap(find.text('Tambah Favorit'));
+    await tester.tap(find.text('Watchlist').first);
     await tester.pumpAndSettle();
-    expect(find.text('Ditambahkan ke Favorit'), findsOneWidget);
+    expect(find.text('Masuk Watchlist'), findsOneWidget);
     expect(
       await FavoritesRepository(
         db,
@@ -395,12 +375,10 @@ void main() {
       isTrue,
     );
 
-    // Buka Favorit lewat dropdown Lainnya di top header.
-    await tester.tap(find.text('Lainnya'));
+    // Buka Perpustakaan lewat tab kapsul di top header.
+    await tester.tap(find.text('Perpustakaan').first);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Favorit').last);
-    await tester.pumpAndSettle();
-    expect(find.byType(FavoritesScreen), findsOneWidget);
+    expect(find.byType(LibraryScreen), findsOneWidget);
     expect(find.text('Dune: Part Two'), findsWidgets);
   });
 }

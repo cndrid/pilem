@@ -9,14 +9,13 @@ import 'package:pilem/app_shell.dart';
 import 'package:pilem/data/app_database.dart';
 import 'package:pilem/data/repositories.dart';
 import 'package:pilem/design/pilem_theme.dart';
-import 'package:pilem/screens/browse_screen.dart';
 import 'package:pilem/screens/detail_screen.dart';
-import 'package:pilem/screens/downloads_screen.dart';
-import 'package:pilem/screens/favorites_screen.dart';
-import 'package:pilem/screens/history_screen.dart';
+import 'package:pilem/screens/home_screen.dart';
+import 'package:pilem/screens/library_screen.dart';
 import 'package:pilem/screens/search_screen.dart';
 import 'package:pilem/screens/settings_screen.dart';
 import 'package:pilem/widgets/pilem_motion.dart';
+import 'package:pilem/widgets/poster_card.dart';
 import 'package:sqlite3/open.dart';
 
 Widget _pumpShell(AppDatabase db) {
@@ -56,7 +55,7 @@ void main() {
     await db.close();
   });
 
-  testWidgets('Shell: top header menampilkan navigasi utama + Beranda aktif', (
+  testWidgets('Shell: top header menampilkan kapsul kaca 4 tab + kontrol jendela', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1280, 800);
@@ -65,37 +64,25 @@ void main() {
     await tester.pumpWidget(_pumpShell(db));
     await tester.pumpAndSettle();
 
-    // Logo + judul aplikasi di top header.
-    expect(find.text('PILEM'), findsWidgets);
-    for (final label in ['Beranda', 'Film', 'Serial', 'Lainnya']) {
+    // Logo resmi Pilem + judul aplikasi di top header.
+    expect(find.byType(PilemBrandLogo), findsWidgets);
+    expect(find.text('Pilem'), findsWidgets);
+    for (final label in ['Beranda', 'Cari', 'Perpustakaan', 'Pengaturan']) {
       expect(find.text(label), findsWidgets);
     }
-    // Tanpa pemilih provider di header; ikon cari & pengaturan tampil.
+    // Tanpa pemilih provider, tanpa profil, tanpa dropdown Lainnya di header.
     expect(
       find.byWidgetPredicate(
         (w) => w is Tooltip && (w.message?.startsWith('Provider aktif:') ?? false),
       ),
       findsNothing,
     );
-    expect(find.byTooltip('Cari film, serial, dan anime'), findsOneWidget);
-    expect(find.byTooltip('Pengaturan'), findsOneWidget);
-
-    // Dropdown Lainnya berisi menu aplikasi.
-    await tester.tap(find.text('Lainnya'));
-    await tester.pumpAndSettle();
-    for (final label in [
-      'Unduhan',
-      'Jelajah',
-      'Riwayat',
-      'Favorit',
-      'Bantuan',
-      'Pengaturan',
-    ]) {
-      expect(find.text(label), findsWidgets);
-    }
+    expect(find.text('Lainnya'), findsNothing);
+    expect(find.text('Profil'), findsNothing);
+    expect(find.byType(HomeScreen), findsOneWidget);
   });
 
-  testWidgets('Navigasi: menu Lainnya -> Riwayat menampilkan layar Riwayat', (
+  testWidgets('Navigasi desktop: kapsul 4 tab berpindah layar dengan mulus', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1280, 800);
@@ -104,31 +91,23 @@ void main() {
     await tester.pumpWidget(_pumpShell(db));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Lainnya'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Riwayat').last);
+    await tester.tap(find.text('Perpustakaan').first);
     await _pumpBounded(tester);
-    expect(find.byType(HistoryScreen), findsOneWidget);
+    expect(find.byType(LibraryScreen), findsOneWidget);
+    expect(find.text('Lanjut Nonton'), findsOneWidget);
+    expect(find.text('Watchlist Saya'), findsOneWidget);
+
+    await tester.tap(find.text('Cari').first);
+    await _pumpBounded(tester);
+    expect(find.byType(SearchScreen), findsOneWidget);
+
+    await tester.tap(find.text('Pengaturan').first);
+    await _pumpBounded(tester);
+    expect(find.byType(SettingsScreen), findsOneWidget);
 
     await tester.tap(find.text('Beranda').first);
     await _pumpBounded(tester);
-    expect(find.byType(HistoryScreen), findsNothing);
-  });
-
-  testWidgets('Navigasi: menu Lainnya -> Unduhan membuka layar Unduhan', (
-    tester,
-  ) async {
-    tester.view.physicalSize = const Size(1280, 800);
-    tester.view.devicePixelRatio = 1.0;
-    addTearDown(tester.view.resetPhysicalSize);
-    await tester.pumpWidget(_pumpShell(db));
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.text('Lainnya'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Unduhan').last);
-    await _pumpBounded(tester);
-    expect(find.byType(DownloadsScreen), findsOneWidget);
+    expect(find.byType(HomeScreen), findsOneWidget);
   });
 
   testWidgets('Toast: showInfo menampilkan kartu dan bisa ditutup', (
@@ -215,7 +194,7 @@ void main() {
       expect(find.byTooltip('Maksimalkan'), findsOneWidget);
       expect(find.byTooltip('Tutup aplikasi'), findsOneWidget);
 
-      final headerBox = tester.getSize(find.text('PILEM').first);
+      final headerBox = tester.getSize(find.text('Pilem').first);
       expect(headerBox.width, greaterThan(0));
       final shellSize = tester.getSize(find.byType(AppShell));
       expect(shellSize.width, 1920);
@@ -225,7 +204,7 @@ void main() {
   );
 
   testWidgets(
-    'Shell mobile (390x844): tampilkan bottom bar ikon-only dan navigasi tab',
+    'Shell mobile (390x844): tampilkan kapsul bawah 4 tab ikon-only tanpa overflow',
     (tester) async {
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1.0;
@@ -242,44 +221,45 @@ void main() {
       );
       expect(find.byTooltip('Minimalkan'), findsNothing);
       expect(find.byTooltip('Tutup aplikasi'), findsNothing);
-      expect(
-        find.byWidgetPredicate(
-          (w) =>
-              w is Tooltip && (w.message?.startsWith('Provider aktif:') ?? false),
-        ),
-        findsNothing,
-      );
 
-      for (final tip in [
-        'Beranda',
-        'Jelajah',
-        'Unduhan',
-        'Favorit',
-        'Pengaturan',
-      ]) {
-        expect(find.byTooltip(tip), findsWidgets);
+      for (final tip in ['Beranda', 'Cari', 'Perpustakaan', 'Pengaturan']) {
+        expect(
+          find.descendant(of: bottomBar, matching: find.byTooltip(tip)),
+          findsOneWidget,
+        );
       }
 
-      await tester.tap(find.byTooltip('Jelajah'));
+      await tester.tap(
+        find.descendant(of: bottomBar, matching: find.byTooltip('Cari')),
+      );
       await _pumpBounded(tester);
-      expect(find.byType(BrowseScreen), findsOneWidget);
+      expect(find.byType(SearchScreen), findsOneWidget);
 
-      await tester.tap(find.byTooltip('Unduhan'));
+      await tester.tap(
+        find.descendant(
+          of: bottomBar,
+          matching: find.byTooltip('Perpustakaan'),
+        ),
+      );
       await _pumpBounded(tester);
-      expect(find.byType(DownloadsScreen), findsOneWidget);
+      expect(find.byType(LibraryScreen), findsOneWidget);
 
-      await tester.tap(find.byTooltip('Favorit'));
-      await _pumpBounded(tester);
-      expect(find.byType(FavoritesScreen), findsOneWidget);
-
-      await tester.tap(find.byTooltip('Pengaturan').last);
+      await tester.tap(
+        find.descendant(of: bottomBar, matching: find.byTooltip('Pengaturan')),
+      );
       await _pumpBounded(tester);
       expect(find.byType(SettingsScreen), findsOneWidget);
+
+      await tester.tap(
+        find.descendant(of: bottomBar, matching: find.byTooltip('Beranda')),
+      );
+      await _pumpBounded(tester);
+      expect(find.byType(HomeScreen), findsOneWidget);
     },
   );
 
   testWidgets(
-    'Back Android di AppShell kembali ke slide sebelumnya bukan langsung keluar',
+    'Back Android di AppShell kembali ke layar sebelumnya bukan langsung keluar',
     (tester) async {
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1.0;
@@ -287,31 +267,27 @@ void main() {
       await tester.pumpWidget(_pumpShell(db));
       await tester.pumpAndSettle();
 
-      // Beranda -> Jelajah -> Detail judul
-      await tester.tap(find.byTooltip('Jelajah'));
-      await _pumpBounded(tester);
-      expect(find.byType(BrowseScreen), findsOneWidget);
+      final bottomBar = find.byType(PilemMobileBottomBar);
 
-      await tester.tap(find.text('Dune: Part Two').first);
+      // Beranda -> Perpustakaan -> Back ke Beranda
+      await tester.tap(
+        find.descendant(
+          of: bottomBar,
+          matching: find.byTooltip('Perpustakaan'),
+        ),
+      );
       await _pumpBounded(tester);
-      expect(find.byType(DetailScreen), findsOneWidget);
+      expect(find.byType(LibraryScreen), findsOneWidget);
 
-      // Back #1: Detail -> Jelajah (bukan keluar app)
       await tester.binding.handlePopRoute();
       await _pumpBounded(tester);
-      expect(find.byType(DetailScreen), findsNothing);
-      expect(find.byType(BrowseScreen), findsOneWidget);
-      expect(find.byType(AppShell), findsOneWidget);
-
-      // Back #2: Jelajah -> Beranda (bukan keluar app)
-      await tester.binding.handlePopRoute();
-      await _pumpBounded(tester);
-      expect(find.byType(BrowseScreen), findsNothing);
-      expect(find.text('Trending Sekarang'), findsOneWidget);
-      expect(find.byType(AppShell), findsOneWidget);
+      expect(find.byType(LibraryScreen), findsNothing);
+      expect(find.byType(HomeScreen), findsOneWidget);
 
       // Buka Cari -> ketik query -> buka Detail -> Back ke Cari -> Back ke Beranda
-      await tester.tap(find.byTooltip('Cari film, serial, dan anime'));
+      await tester.tap(
+        find.descendant(of: bottomBar, matching: find.byTooltip('Cari')),
+      );
       await _pumpBounded(tester);
       expect(find.byType(SearchScreen), findsOneWidget);
 
@@ -322,6 +298,8 @@ void main() {
       await tester.tap(find.text('Dune: Part Two').first);
       await _pumpBounded(tester);
       expect(find.byType(DetailScreen), findsOneWidget);
+      // Kapsul bawah tersembunyi di Detail agar layar sinematik penuh.
+      expect(find.byType(PilemMobileBottomBar), findsNothing);
 
       await tester.binding.handlePopRoute();
       await _pumpBounded(tester);
@@ -331,7 +309,8 @@ void main() {
       await tester.binding.handlePopRoute();
       await _pumpBounded(tester);
       expect(find.byType(SearchScreen), findsNothing);
-      expect(find.text('Trending Sekarang'), findsOneWidget);
+      expect(find.byType(HomeScreen), findsOneWidget);
+      expect(find.byType(AppShell), findsOneWidget);
     },
   );
 }

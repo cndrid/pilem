@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -9,17 +10,15 @@ import '../app_shell.dart';
 import '../data/app_database.dart';
 import '../data/repositories.dart';
 import '../design/pilem_theme.dart';
-import '../models/audio_preferences.dart';
-import '../models/subtitle_style.dart';
 import '../services/pusatfilm_client.dart';
 import '../services/samehadaku_client.dart';
 import '../services/subsource_client.dart';
-import '../widgets/subtitle_settings_panel.dart';
+import '../utils/platform_info.dart';
 
 /// Versi aplikasi saat ini (sama dengan `version` di pubspec.yaml).
-const String pilemCurrentVersion = '0.1.0';
+const String pilemCurrentVersion = '1.0.0';
 
-/// Repo rilis GitHub Pilem (cek pembaruan manual, M0 tanpa self-update).
+/// Repo rilis GitHub Pilem (cek pembaruan manual, tanpa self-update).
 const String _releasesApiUrl =
     'https://api.github.com/repos/cndrid/pilem/releases/latest';
 
@@ -31,16 +30,10 @@ class UpdateCheckResult {
     this.releaseNotes,
   });
 
-  /// Versi terbaru di GitHub (tag tanpa awalan 'v').
   final String latestVersion;
-
-  /// Versi aplikasi yang sedang jalan.
   final String currentVersion;
-
-  /// Catatan rilis, bila ada.
   final String? releaseNotes;
 
-  /// true bila ada versi yang lebih baru dari [currentVersion].
   bool get hasUpdate => compareVersions(latestVersion, currentVersion) > 0;
 }
 
@@ -66,11 +59,6 @@ int compareVersions(String a, String b) {
   return 0;
 }
 
-/// Cek pembaruan default: GET rilis terbaru GitHub `cndrid/pilem`.
-///
-/// Melempar bila jaringan gagal / respons bukan 200 — pemanggil
-/// menampilkan toast, bukan crash. M0 TANPA self-update: bila ada versi
-/// baru, pengguna hanya diberi tahu (unduh manual dari GitHub).
 Future<UpdateCheckResult> _defaultCheckForUpdates() async {
   final client = HttpClient();
   try {
@@ -102,68 +90,48 @@ Future<UpdateCheckResult> _defaultCheckForUpdates() async {
   }
 }
 
-/// Layar Pengaturan (S11/S18/S24, alur F08, PRD §5.6).
-///
-/// 4 tab: Umum, Sumber Konten, Tampilan, Perawatan. Semua perubahan
-/// tersimpan otomatis (tanpa tombol Simpan).
-///
-/// Wiring integrasi (app_shell/main):
-/// - Tidak ada callback wajib. Layar ini membaca/menulis langsung lewat
-///   [SettingsRepository], [CacheRepository], [WatchHistoryRepository],
-///   dan tabel `providers` (via [appDatabaseProvider] — belum ada
-///   ProvidersRepository di lib/data; bila nanti dibuat, pindahkan
-///   baca/tulis provider ke sana).
-/// - [checkForUpdates]: pemeriksa pembaruan yang bisa di-inject (dipakai
-///   tes supaya tidak memanggil jaringan nyata). Bila null, dipakai
-///   [_defaultCheckForUpdates] (GET api.github.com).
-/// - Provider yang dimatikan di tab Sumber Konten hilang dari pencarian:
-///   integrasi pencarian (worker provider) HANYA memakai provider dengan
-///   `enabled = 1` di tabel `providers`.
-/// - [onOpenBrowse]: dipanggil dari tombol "Jelajahi Katalog" bila ada.
+/// Layar Pengaturan bersih (`design.md`):
+/// - Unduhan (folder, hanya Wi-Fi, batas penyimpanan).
+/// - Tampilan & Lainnya (tema gelap, ukuran poster, notifikasi episode baru, bahasa).
+/// - Tentang Pilem (ketuk menampilkan `Pilem by cndr.id`; ketuk 7× membuka
+///   Pengaturan Lanjutan tersembunyi tanpa petunjuk di layar).
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key, this.checkForUpdates, this.onOpenBrowse});
 
-  /// Pemeriksa pembaruan (injectable untuk tes).
   final Future<UpdateCheckResult> Function()? checkForUpdates;
-
-  /// Dipanggil dari tombol "Jelajahi Katalog" (opsional).
   final VoidCallback? onOpenBrowse;
 
   @override
   ConsumerState<SettingsScreen> createState() => _SettingsScreenState();
 }
 
-class _SettingsScreenState extends ConsumerState<SettingsScreen>
-    with SingleTickerProviderStateMixin {
-  late final TabController _tabController;
+class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   Future<_SettingsData>? _future;
+  bool _advancedUnlocked = false;
   bool _checkingUpdate = false;
+  int _versionTapCount = 0;
+  Timer? _versionTapResetTimer;
 
-  /// Controller kolom path folder unduhan (dibuat sekali, dipakai tiap
-  /// dialog dibuka). JANGAN dibuat lokal di [_changeDownloadDir] lalu
-  /// di-dispose setelah showDialog kembali: Future showDialog selesai
-  /// saat pop dipanggil, sementara subtree dialog masih terpasang selama
-  /// animasi keluar — dispose di titik itu membuat TextField memakai
-  /// controller yang sudah di-dispose (crash "used after being disposed").
+  final _scrollController = ScrollController();
   final _downloadDirController = TextEditingController();
+  final _pusatFilmUrlController = TextEditingController();
+  final _samehadakuUrlController = TextEditingController();
   final _subSourceKeyController = TextEditingController();
-  final _pusatFilmBaseUrlController = TextEditingController();
-  final _samehadakuBaseUrlController = TextEditingController();
 
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 5, vsync: this);
     _future = _load();
   }
 
   @override
   void dispose() {
-    _tabController.dispose();
+    _versionTapResetTimer?.cancel();
+    _scrollController.dispose();
     _downloadDirController.dispose();
+    _pusatFilmUrlController.dispose();
+    _samehadakuUrlController.dispose();
     _subSourceKeyController.dispose();
-    _pusatFilmBaseUrlController.dispose();
-    _samehadakuBaseUrlController.dispose();
     super.dispose();
   }
 
@@ -176,59 +144,95 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
   Future<_SettingsData> _load() async {
     final settings = ref.read(settingsRepositoryProvider);
     final db = ref.read(appDatabaseProvider);
-    await ref.read(subtitleStyleProvider.notifier).loadFrom(settings);
-    await ref
-        .read(preferredAudioLanguageProvider.notifier)
-        .loadFrom(settings);
     final providers = await (db.select(
       db.providers,
     )..orderBy([(t) => OrderingTerm.asc(t.sortOrder)])).get();
+
+    final pfUrl =
+        await settings.getString(pusatFilmBaseUrlSettingKey) ??
+        defaultPusatFilmBaseUrl;
+    final shUrl =
+        await settings.getString(samehadakuBaseUrlSettingKey) ??
+        defaultSamehadakuBaseUrl;
+    final subKey = await settings.getString(subSourceApiKeySettingKey) ?? '';
+
+    _pusatFilmUrlController.text = pfUrl;
+    _samehadakuUrlController.text = shUrl;
+    _subSourceKeyController.text = subKey;
+
+    final posterSize = await settings.getString('poster_size') ?? 'Sedang';
+    ref.read(posterSizeProvider.notifier).set(posterSize);
+
     return _SettingsData(
       downloadDir: await settings.downloadDir,
-      autoUpdate: await settings.getBool('auto_update', defaultValue: true),
-      activeTheme: await settings.activeTheme,
-      subSourceApiKey: await settings.getString(subSourceApiKeySettingKey) ?? '',
-      pusatFilmBaseUrl:
-          await settings.getString(pusatFilmBaseUrlSettingKey) ?? '',
-      samehadakuBaseUrl:
-          await settings.getString(samehadakuBaseUrlSettingKey) ?? '',
-      preferredAudioLanguage: ref.read(preferredAudioLanguageProvider),
+      wifiOnly: await settings.getBool('download_wifi_only', defaultValue: true),
+      storageLimit: await settings.getString('download_storage_limit') ?? '5 GB',
+      posterSize: posterSize,
+      notifyNewEpisode: await settings.getBool(
+        'notify_new_episode',
+        defaultValue: true,
+      ),
+      sourceMode: await settings.getString('source_mode') ?? 'Otomatis',
+      pusatFilmBaseUrl: pfUrl,
+      samehadakuBaseUrl: shUrl,
+      subSourceApiKey: subKey,
       providers: providers,
     );
   }
 
-  Future<void> _setPreferredAudioLanguage(String code) async {
+  // -- Aksi Pengaturan Utama --------------------------------------------------
+
+  Future<void> _setWifiOnly(bool value) async {
     await ref
-        .read(preferredAudioLanguageProvider.notifier)
-        .setLanguage(code, repo: ref.read(settingsRepositoryProvider));
+        .read(settingsRepositoryProvider)
+        .setBool('download_wifi_only', value);
     if (!mounted) return;
     ref
         .read(toastProvider.notifier)
-        .showSuccess(
-          'Bahasa audio default diubah',
-          'Prioritas audio: ${audioLanguageOptionLabel(code)}.',
+        .showInfo(
+          'Unduhan',
+          value
+              ? 'Unduhan hanya lewat Wi-Fi.'
+              : 'Unduhan diperbolehkan lewat data seluler.',
         );
     _reload();
   }
 
-  Future<void> _setAutoUpdate(bool value) async {
-    await ref.read(settingsRepositoryProvider).setBool('auto_update', value);
+  Future<void> _setStorageLimit(String value) async {
+    await ref
+        .read(settingsRepositoryProvider)
+        .setString('download_storage_limit', value);
     if (!mounted) return;
     ref
         .read(toastProvider.notifier)
-        .showSuccess(
-          'Pembaruan otomatis ${value ? 'diaktifkan' : 'dimatikan'}',
-          value
-              ? 'Pilem memeriksa versi baru saat dibuka.'
-              : 'Pilem tidak lagi memeriksa versi baru otomatis.',
+        .showInfo('Batas penyimpanan unduhan', value);
+    _reload();
+  }
+
+  Future<void> _setPosterSize(String value) async {
+    await ref.read(settingsRepositoryProvider).setString('poster_size', value);
+    ref.read(posterSizeProvider.notifier).set(value);
+    if (!mounted) return;
+    ref.read(toastProvider.notifier).showInfo('Ukuran poster', value);
+    _reload();
+  }
+
+  Future<void> _setNotifyNewEpisode(bool value) async {
+    await ref
+        .read(settingsRepositoryProvider)
+        .setBool('notify_new_episode', value);
+    if (!mounted) return;
+    ref
+        .read(toastProvider.notifier)
+        .showInfo(
+          'Notifikasi episode baru',
+          value ? 'Diaktifkan.' : 'Dimatikan.',
         );
     _reload();
   }
 
   Future<void> _changeDownloadDir(String currentDir) async {
     final controller = _downloadDirController..text = currentDir;
-    // Dideklarasi di luar builder dialog supaya pesan error tidak hilang
-    // saat StatefulBuilder membangun ulang isinya.
     String? errorText;
     final saved = await showDialog<String>(
       context: context,
@@ -238,32 +242,27 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
             return AlertDialog(
               title: const Text('Folder Unduhan'),
               content: SizedBox(
-                width: 480,
+                width: 460,
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     const Text(
-                      'Masukkan path folder unduhan. Folder harus sudah ada.',
+                      'Masukkan lokasi folder unduhan. Folder harus sudah ada.',
                       style: TextStyle(
-                        fontSize: 14,
+                        fontSize: 13.5,
                         color: PilemColors.textMuted,
                       ),
                     ),
                     const SizedBox(height: 12),
                     TextField(
+                      key: const ValueKey('download-dir-field'),
                       controller: controller,
                       autofocus: true,
                       style: const TextStyle(color: PilemColors.text),
                       decoration: InputDecoration(
-                        hintText: r'C:\Users\Nama\Documents\Unduhan Pilem',
+                        hintText: defaultDownloadDir(),
                         errorText: errorText,
-                      ),
-                      onSubmitted: (_) => _submitDownloadDir(
-                        dialogContext,
-                        controller.text,
-                        setDialogState,
-                        (error) => errorText = error,
                       ),
                     ),
                   ],
@@ -275,12 +274,22 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                   child: const Text('Batal'),
                 ),
                 ElevatedButton(
-                  onPressed: () => _submitDownloadDir(
-                    dialogContext,
-                    controller.text,
-                    setDialogState,
-                    (error) => errorText = error,
-                  ),
+                  onPressed: () {
+                    final path = controller.text.trim();
+                    if (path.isEmpty) {
+                      setDialogState(
+                        () => errorText = 'Lokasi folder tidak boleh kosong.',
+                      );
+                      return;
+                    }
+                    if (!Directory(path).existsSync()) {
+                      setDialogState(
+                        () => errorText = 'Folder tidak ditemukan di disk.',
+                      );
+                      return;
+                    }
+                    Navigator.of(dialogContext).pop(path);
+                  },
                   child: const Text('Simpan'),
                 ),
               ],
@@ -289,70 +298,182 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
         );
       },
     );
-    // Controller TIDAK di-dispose di sini (milik state, hidup selama
-    // layar hidup — lihat _downloadDirController).
     if (saved == null || !mounted) return;
     await ref.read(settingsRepositoryProvider).setString('download_dir', saved);
     if (!mounted) return;
     ref
         .read(toastProvider.notifier)
-        .showSuccess('Folder unduhan diubah', 'Unduhan disimpan di $saved.');
+        .showSuccess('Folder unduhan diperbarui', saved);
     _reload();
   }
 
-  /// Validasi + simpan path folder dari dialog. Bila tidak valid, dialog
-  /// tetap terbuka dengan pesan error; bila valid, dialog ditutup dengan
-  /// path sebagai hasil.
-  void _submitDownloadDir(
-    BuildContext dialogContext,
-    String rawPath,
-    StateSetter setDialogState,
-    void Function(String? error) setError,
-  ) {
-    final path = rawPath.trim();
-    if (path.isEmpty) {
-      setDialogState(() => setError('Path folder tidak boleh kosong.'));
+  // -- Tentang Pilem & 7-Ketuk Tersembunyi ------------------------------------
+
+  void _onVersionTap() {
+    if (_advancedUnlocked) {
+      ref
+          .read(toastProvider.notifier)
+          .showInfo('Tentang Pilem', 'Pilem by cndr.id');
       return;
     }
-    if (!Directory(path).existsSync()) {
-      setDialogState(
-        () => setError('Folder tidak ditemukan. Periksa kembali path-nya.'),
-      );
-      return;
+    _versionTapCount++;
+    _versionTapResetTimer?.cancel();
+    _versionTapResetTimer = Timer(const Duration(seconds: 3), () {
+      _versionTapCount = 0;
+    });
+
+    if (_versionTapCount >= 7) {
+      _versionTapCount = 0;
+      _versionTapResetTimer?.cancel();
+      setState(() => _advancedUnlocked = true);
+      ref
+          .read(toastProvider.notifier)
+          .showSuccess('Pengaturan Lanjutan', 'Pengaturan Lanjutan terbuka.');
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_scrollController.hasClients) {
+          unawaited(
+            _scrollController.animateTo(
+              _scrollController.position.maxScrollExtent,
+              duration: const Duration(milliseconds: 350),
+              curve: Curves.easeOut,
+            ),
+          );
+        }
+      });
+    } else if (_versionTapCount >= 4) {
+      final remaining = 7 - _versionTapCount;
+      ref
+          .read(toastProvider.notifier)
+          .showInfo(
+            'Pilem by cndr.id',
+            '$remaining ketukan lagi untuk membuka Pengaturan Lanjutan.',
+          );
+    } else {
+      ref
+          .read(toastProvider.notifier)
+          .showInfo('Tentang Pilem', 'Pilem by cndr.id');
     }
-    Navigator.of(dialogContext).pop(path);
   }
 
-  Future<void> _editSubSourceApiKey(String currentKey) async {
-    final controller = _subSourceKeyController..text = currentKey;
-    final saved = await showDialog<String>(
-      context: context,
-      builder: (dialogContext) {
-        return AlertDialog(
-          title: const Text('SubSource API Key'),
+  // -- Aksi Pengaturan Lanjutan -----------------------------------------------
+
+  Future<void> _setSourceMode(String mode) async {
+    await ref.read(settingsRepositoryProvider).setString('source_mode', mode);
+    if (!mounted) return;
+    ref.read(toastProvider.notifier).showInfo('Mode sumber', mode);
+    _reload();
+  }
+
+  Future<void> _toggleProvider(ProviderRow row, bool enabled) async {
+    final db = ref.read(appDatabaseProvider);
+    await (db.update(
+      db.providers,
+    )..where((t) => t.providerKey.equals(row.providerKey))).write(
+      ProvidersCompanion(
+        enabled: Value(enabled),
+        updatedAt: Value(DateTime.now().millisecondsSinceEpoch),
+      ),
+    );
+    await ref.read(cacheRepositoryProvider).purgeNamespace('homepage');
+    await ref.read(cacheRepositoryProvider).purgeNamespace('search');
+    if (!mounted) return;
+    _reload();
+  }
+
+  Future<void> _savePusatFilmUrl() async {
+    final raw = _pusatFilmUrlController.text.trim();
+    final normalized = normalizePusatFilmBaseUrl(raw);
+    if (normalized == null) {
+      ref
+          .read(toastProvider.notifier)
+          .showWarning('Alamat tidak valid', 'Masukkan alamat URL yang benar.');
+      return;
+    }
+    await ref
+        .read(settingsRepositoryProvider)
+        .setString(pusatFilmBaseUrlSettingKey, normalized);
+    await ref.read(cacheRepositoryProvider).purgeNamespace('homepage');
+    await ref.read(cacheRepositoryProvider).purgeNamespace('search');
+    if (!mounted) return;
+    ref
+        .read(toastProvider.notifier)
+        .showSuccess('Alamat server disimpan', normalized);
+    _reload();
+  }
+
+  Future<void> _saveSamehadakuUrl() async {
+    final raw = _samehadakuUrlController.text.trim();
+    final normalized = normalizeSamehadakuBaseUrl(raw);
+    if (normalized == null) {
+      ref
+          .read(toastProvider.notifier)
+          .showWarning('Alamat tidak valid', 'Masukkan alamat URL yang benar.');
+      return;
+    }
+    await ref
+        .read(settingsRepositoryProvider)
+        .setString(samehadakuBaseUrlSettingKey, normalized);
+    await ref.read(cacheRepositoryProvider).purgeNamespace('homepage');
+    await ref.read(cacheRepositoryProvider).purgeNamespace('search');
+    if (!mounted) return;
+    ref
+        .read(toastProvider.notifier)
+        .showSuccess('Alamat server anime disimpan', normalized);
+    _reload();
+  }
+
+  Future<void> _saveSubSourceKey() async {
+    final key = _subSourceKeyController.text.trim();
+    await ref
+        .read(settingsRepositoryProvider)
+        .setString(subSourceApiKeySettingKey, key);
+    if (!mounted) return;
+    ref
+        .read(toastProvider.notifier)
+        .showSuccess(
+          'API Key SubSource',
+          key.isEmpty ? 'API key dihapus.' : 'API key tersimpan.',
+        );
+    _reload();
+  }
+
+  Future<void> _checkUpdates() async {
+    if (_checkingUpdate) return;
+    setState(() => _checkingUpdate = true);
+    try {
+      final checker = widget.checkForUpdates ?? _defaultCheckForUpdates;
+      final result = await checker();
+      if (!mounted) return;
+      if (!result.hasUpdate) {
+        ref
+            .read(toastProvider.notifier)
+            .showSuccess(
+              'Sudah versi terbaru',
+              'Pilem v${result.currentVersion} adalah versi terbaru.',
+            );
+        return;
+      }
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text('Pembaruan tersedia: v${result.latestVersion}'),
           content: SizedBox(
-            width: 480,
+            width: 440,
             child: Column(
               mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
-                  'Dipakai pada menu Unduh Subtitle di dalam pemutar '
-                  '(subsource.net) agar pengguna dapat mencari dan memilih '
-                  'subtitle secara manual. Kosongkan untuk menonaktifkan.',
-                  style: TextStyle(fontSize: 13, color: PilemColors.textMuted),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  key: const ValueKey('subsource-key-field'),
-                  controller: controller,
-                  autofocus: true,
-                  style: const TextStyle(color: PilemColors.text),
-                  decoration: const InputDecoration(
-                    hintText: 'Masukkan X-API-Key SubSource',
+                if (result.releaseNotes != null &&
+                    result.releaseNotes!.trim().isNotEmpty) ...[
+                  Text(
+                    result.releaseNotes!.trim(),
+                    style: const TextStyle(color: PilemColors.text),
                   ),
-                  onSubmitted: (_) =>
-                      Navigator.of(dialogContext).pop(controller.text.trim()),
+                  const SizedBox(height: 12),
+                ],
+                const Text(
+                  'Unduh rilis terbaru secara manual dari GitHub (tanpa self-update).',
+                  style: TextStyle(fontSize: 13, color: PilemColors.textMuted),
                 ),
               ],
             ),
@@ -360,283 +481,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
           actions: [
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('Batal'),
-            ),
-            ElevatedButton(
-              key: const ValueKey('subsource-key-save-btn'),
-              onPressed: () =>
-                  Navigator.of(dialogContext).pop(controller.text.trim()),
-              child: const Text('Simpan'),
+              child: const Text('Tutup'),
             ),
           ],
-        );
-      },
-    );
-    if (saved == null || !mounted) return;
-    await ref
-        .read(settingsRepositoryProvider)
-        .setString(subSourceApiKeySettingKey, saved);
-    if (!mounted) return;
-    ref
-        .read(toastProvider.notifier)
-        .showSuccess(
-          saved.isEmpty
-              ? 'SubSource API Key dihapus'
-              : 'SubSource API Key disimpan',
-          saved.isEmpty
-              ? 'Pencarian SubSource dinonaktifkan.'
-              : 'Siap dipakai lewat menu Unduh Subtitle di pemutar.',
-        );
-    _reload();
-  }
-
-  /// Provider M1 (Dramachi, BDIX, Addons): belum tersedia di M0.
-  static bool _isM1Provider(String providerKey) {
-    return providerKey != 'pusatfilm21' &&
-        providerKey != 'samehadaku' &&
-        providerKey != 'moviebox' &&
-        providerKey != '4khdhub';
-  }
-
-  Future<void> _editProviderBaseUrl({
-    required String providerName,
-    required String settingKey,
-    required String currentUrl,
-    required String defaultUrl,
-    required TextEditingController controller,
-    required String fieldKey,
-    required String saveKey,
-  }) async {
-    controller.text = normalizePusatFilmBaseUrl(currentUrl) ?? defaultUrl;
-    String? errorText;
-
-    void submit(BuildContext dialogContext, StateSetter setDialogState) {
-      final raw = controller.text.trim();
-      if (raw.isEmpty) {
-        Navigator.of(dialogContext).pop('');
-        return;
-      }
-      final normalized = normalizePusatFilmBaseUrl(raw);
-      if (normalized == null) {
-        setDialogState(
-          () => errorText =
-              'Alamat tidak valid. Gunakan format https://domain-anda.com',
-        );
-        return;
-      }
-      Navigator.of(dialogContext).pop(normalized);
-    }
-
-    final saved = await showDialog<String>(
-      context: context,
-      builder: (dialogContext) {
-        return StatefulBuilder(
-          builder: (context, setDialogState) {
-            return AlertDialog(
-              title: Text('Domain $providerName'),
-              content: SizedBox(
-                width: 480,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Text(
-                      'Ganti alamat dasar bila domain $providerName berubah. '
-                      'Kosongkan untuk kembali ke default ($defaultUrl).',
-                      style: const TextStyle(
-                        fontSize: 13,
-                        color: PilemColors.textMuted,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      key: ValueKey(fieldKey),
-                      controller: controller,
-                      autofocus: true,
-                      style: const TextStyle(color: PilemColors.text),
-                      decoration: InputDecoration(
-                        hintText: defaultUrl,
-                        errorText: errorText,
-                      ),
-                      onSubmitted: (_) => submit(dialogContext, setDialogState),
-                    ),
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.of(dialogContext).pop(),
-                  child: const Text('Batal'),
-                ),
-                ElevatedButton(
-                  key: ValueKey(saveKey),
-                  onPressed: () => submit(dialogContext, setDialogState),
-                  child: const Text('Simpan'),
-                ),
-              ],
-            );
-          },
-        );
-      },
-    );
-    if (saved == null || !mounted) return;
-    await ref.read(settingsRepositoryProvider).setString(settingKey, saved);
-    final cache = ref.read(cacheRepositoryProvider);
-    await cache.purgeNamespace('search');
-    await cache.purgeNamespace('homepage');
-    await cache.purgeNamespace('details');
-    if (!mounted) return;
-    final activeDomain = saved.isEmpty ? defaultUrl : saved;
-    ref
-        .read(toastProvider.notifier)
-        .showSuccess(
-          saved.isEmpty
-              ? 'Domain $providerName direset ke default'
-              : 'Domain $providerName disimpan',
-          'Alamat aktif: $activeDomain',
-        );
-    _reload();
-  }
-
-  Future<void> _editPusatFilmBaseUrl(String currentUrl) {
-    return _editProviderBaseUrl(
-      providerName: 'PusatFilm21',
-      settingKey: pusatFilmBaseUrlSettingKey,
-      currentUrl: effectivePusatFilmBaseUrl(currentUrl),
-      defaultUrl: defaultPusatFilmBaseUrl,
-      controller: _pusatFilmBaseUrlController,
-      fieldKey: 'pusatfilm-domain-field',
-      saveKey: 'pusatfilm-domain-save-btn',
-    );
-  }
-
-  Future<void> _editSamehadakuBaseUrl(String currentUrl) {
-    return _editProviderBaseUrl(
-      providerName: 'Samehadaku',
-      settingKey: samehadakuBaseUrlSettingKey,
-      currentUrl: effectiveSamehadakuBaseUrl(currentUrl),
-      defaultUrl: defaultSamehadakuBaseUrl,
-      controller: _samehadakuBaseUrlController,
-      fieldKey: 'samehadaku-domain-field',
-      saveKey: 'samehadaku-domain-save-btn',
-    );
-  }
-
-  Future<void> _setProviderEnabled(ProviderRow row, bool enabled) async {
-    final db = ref.read(appDatabaseProvider);
-    final now = DateTime.now().millisecondsSinceEpoch;
-    await (db.update(
-      db.providers,
-    )..where((t) => t.providerKey.equals(row.providerKey))).write(
-      ProvidersCompanion(
-        enabled: Value(enabled),
-        updatedAt: Value(now),
-      ),
-    );
-    // Bila provider aktif dimatikan, pindah ke provider aktif pertama
-    // yang masih aktif (supaya pencarian tetap punya sumber).
-    final settings = ref.read(settingsRepositoryProvider);
-    final activeKey = await settings.activeProvider;
-    if (!enabled && row.providerKey == activeKey) {
-      final enabledRows = await (db.select(
-        db.providers,
-      )..orderBy([(t) => OrderingTerm.asc(t.sortOrder)])).get();
-      final fallback = enabledRows
-          .where((r) => r.enabled)
-          .map((r) => r.providerKey)
-          .firstOrNull ?? 'moviebox';
-      await settings.setString('active_provider', fallback);
-      ref.read(activeProviderProvider.notifier).set(fallback);
-    }
-    if (!mounted) return;
-    ref
-        .read(toastProvider.notifier)
-        .showSuccess(
-          'Provider ${row.displayName} ${enabled ? 'diaktifkan' : 'dimatikan'}',
-          enabled
-              ? '${row.displayName} kembali muncul di pencarian.'
-              : '${row.displayName} tidak lagi muncul di pencarian.',
-        );
-    _reload();
-  }
-
-  Future<void> _checkForUpdates() async {
-    if (_checkingUpdate) return;
-    setState(() => _checkingUpdate = true);
-    try {
-      final check = widget.checkForUpdates ?? _defaultCheckForUpdates;
-      final result = await check();
-      await ref
-          .read(settingsRepositoryProvider)
-          .setInt(
-            'last_update_check',
-            DateTime.now().millisecondsSinceEpoch,
-          );
-      if (!mounted) return;
-      if (result.hasUpdate) {
-        await showDialog<void>(
-          context: context,
-          builder: (dialogContext) {
-            return AlertDialog(
-              title: Text('Pembaruan tersedia: v${result.latestVersion}'),
-              content: SizedBox(
-                width: 480,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Versi saat ini: v${result.currentVersion}.',
-                      style: const TextStyle(
-                        fontSize: 14,
-                        color: PilemColors.textMuted,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    if (result.releaseNotes != null &&
-                        result.releaseNotes!.trim().isNotEmpty)
-                      Text(
-                        result.releaseNotes!,
-                        style: const TextStyle(
-                          fontSize: 14,
-                          color: PilemColors.text,
-                        ),
-                      ),
-                    const SizedBox(height: 12),
-                    const Text(
-                      'M0 belum mendukung self-update: unduh versi baru '
-                      'secara manual dari halaman rilis GitHub Pilem.',
-                      style: TextStyle(
-                        fontSize: 14,
-                        color: PilemColors.textMuted,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.of(dialogContext).pop(),
-                  child: const Text('Tutup'),
-                ),
-              ],
-            );
-          },
-        );
-      } else {
-        ref
-            .read(toastProvider.notifier)
-            .showSuccess(
-              'Pilem sudah versi terbaru',
-              'Versi v${result.currentVersion} adalah yang terbaru.',
-            );
-      }
+        ),
+      );
     } catch (_) {
       if (!mounted) return;
       ref
           .read(toastProvider.notifier)
-          .showError(
-            'Tidak bisa memeriksa pembaruan',
+          .showWarning(
+            'Gagal memeriksa pembaruan',
             'Periksa koneksi internet lalu coba lagi.',
           );
     } finally {
@@ -645,270 +500,692 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
   }
 
   Future<void> _clearCache() async {
-    final removed = await ref.read(cacheRepositoryProvider).purgeAll();
+    await ref.read(cacheRepositoryProvider).purgeAll();
     if (!mounted) return;
     ref
         .read(toastProvider.notifier)
-        .showSuccess('Cache dibersihkan', '$removed entri cache dihapus.');
+        .showSuccess('Cache dibersihkan', 'Semua cache katalog dihapus.');
   }
 
   Future<void> _clearHistory() async {
-    final confirmed = await showDialog<bool>(
+    final confirm = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) {
-        return AlertDialog(
-          title: const Text('Bersihkan Riwayat?'),
-          content: const Text(
-            'Seluruh riwayat tontonan akan dihapus. Tindakan ini tidak '
-            'bisa dibatalkan.',
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Bersihkan Riwayat'),
+        content: const Text(
+          'Hapus seluruh riwayat tontonan dan daftar Lanjut Nonton?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Batal'),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text('Batal'),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: PilemColors.danger,
+              foregroundColor: PilemColors.text,
             ),
-            ElevatedButton(
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: PilemColors.danger,
-                foregroundColor: PilemColors.onAccent,
-              ),
-              child: const Text('Hapus Semua'),
-            ),
-          ],
-        );
-      },
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Hapus'),
+          ),
+        ],
+      ),
     );
-    if (confirmed != true || !mounted) return;
+    if (confirm != true || !mounted) return;
     await ref.read(watchHistoryRepositoryProvider).clearHistory();
     if (!mounted) return;
     ref
         .read(toastProvider.notifier)
-        .showSuccess('Riwayat dibersihkan', 'Seluruh riwayat tontonan dihapus.');
+        .showSuccess('Riwayat dibersihkan', 'Riwayat tontonan telah kosong.');
   }
+
+  // -- Build ------------------------------------------------------------------
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: PilemColors.bg,
-      body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: pilemMaxContentWidth),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 24, 16, 24),
+    final compact = isCompactLayout(context);
+    final padX = compact ? 18.0 : 36.0;
+
+    return FutureBuilder<_SettingsData>(
+      future: _future,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting &&
+            !snapshot.hasData) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        final data = snapshot.data;
+        if (data == null) {
+          return Center(
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
               children: [
                 const Text(
-                  'Pengaturan',
-                  style: TextStyle(
-                    fontSize: 22,
-                    fontWeight: FontWeight.w700,
-                    color: PilemColors.text,
-                  ),
+                  'Pengaturan belum bisa dimuat.',
+                  style: TextStyle(color: PilemColors.textMuted),
                 ),
-                const SizedBox(height: 4),
-                const Text(
-                  'Perubahan tersimpan otomatis.',
-                  style: TextStyle(fontSize: 14, color: PilemColors.textMuted),
+                const SizedBox(height: 12),
+                ElevatedButton(
+                  onPressed: _reload,
+                  child: const Text('Coba Lagi'),
                 ),
-            const SizedBox(height: 16),
-            TabBar(
-              controller: _tabController,
-              isScrollable: true,
-              tabAlignment: TabAlignment.start,
-              tabs: const [
-                Tab(text: 'Umum'),
-                Tab(text: 'Sumber Konten'),
-                Tab(text: 'Subtitle'),
-                Tab(text: 'Tampilan'),
-                Tab(text: 'Perawatan'),
               ],
             ),
-            const SizedBox(height: 16),
-            Expanded(
-              child: FutureBuilder<_SettingsData>(
-                future: _future,
-                builder: (context, snapshot) {
-                  if (snapshot.connectionState == ConnectionState.waiting) {
-                    return const Center(child: CircularProgressIndicator());
-                  }
-                  if (snapshot.hasError || !snapshot.hasData) {
-                    return Center(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Text(
-                            'Pengaturan tidak bisa dimuat.',
-                            style: TextStyle(
-                              fontSize: 14,
-                              color: PilemColors.text,
-                            ),
-                          ),
-                          if (snapshot.error != null) ...[
-                            const SizedBox(height: 8),
-                            ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 520),
-                              child: Text(
-                                '${snapshot.error}',
-                                textAlign: TextAlign.center,
-                                maxLines: 3,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  color: PilemColors.textMuted,
-                                ),
-                              ),
-                            ),
-                          ],
-                          const SizedBox(height: 16),
-                          ElevatedButton(
-                            onPressed: _reload,
-                            child: const Text('Coba Lagi'),
-                          ),
-                        ],
+          );
+        }
+
+        return Material(
+          color: PilemColors.bg,
+          child: SafeArea(
+            bottom: false,
+            child: SingleChildScrollView(
+            controller: _scrollController,
+            padding: EdgeInsets.fromLTRB(
+              padX,
+              compact ? 16 : 28,
+              padX,
+              compact ? 116 : 48,
+            ),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 760),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Text(
+                      'Pengaturan',
+                      style: TextStyle(
+                        fontSize: 28,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.4,
+                        color: PilemColors.text,
                       ),
-                    );
-                  }
-                  final data = snapshot.data!;
-                  return TabBarView(
-                    controller: _tabController,
-                    children: [
-                      _GeneralTab(
-                        downloadDir: data.downloadDir,
-                        autoUpdate: data.autoUpdate,
-                        preferredAudioLanguage: data.preferredAudioLanguage,
-                        onChangeDownloadDir: () =>
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      'Unduhan, tampilan, dan lainnya.',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        color: PilemColors.textMuted,
+                      ),
+                    ),
+                    const SizedBox(height: 22),
+
+                    // ===== UNDUHAN =====
+                    const _SectionHeader('UNDUHAN'),
+                    _MenuCard(
+                      children: [
+                        _MenuTapRow(
+                          icon: Icons.folder_outlined,
+                          title: 'Folder unduhan',
+                          subtitle: data.downloadDir,
+                          onTap: () => unawaited(
                             _changeDownloadDir(data.downloadDir),
-                        onChangePreferredAudioLanguage:
-                            _setPreferredAudioLanguage,
-                        onToggleAutoUpdate: _setAutoUpdate,
-                      ),
-                      _ProvidersTab(
-                        providers: data.providers,
-                        pusatFilmBaseUrl: data.pusatFilmBaseUrl,
-                        samehadakuBaseUrl: data.samehadakuBaseUrl,
-                        onToggleProvider: _setProviderEnabled,
-                        onEditPusatFilmBaseUrl: () =>
-                            _editPusatFilmBaseUrl(data.pusatFilmBaseUrl),
-                        onEditSamehadakuBaseUrl: () =>
-                            _editSamehadakuBaseUrl(data.samehadakuBaseUrl),
-                      ),
-                      Column(
-                        children: [
-                          _SubSourceApiKeyBanner(
-                            hasKey: data.subSourceApiKey.trim().isNotEmpty,
-                            onEdit: () =>
-                                _editSubSourceApiKey(data.subSourceApiKey),
                           ),
-                          const SizedBox(height: 12),
-                          Expanded(
-                            child: SubtitleSettingsPanel(
-                              repository: ref.read(settingsRepositoryProvider),
+                        ),
+                        _MenuSwitchRow(
+                          icon: Icons.wifi_rounded,
+                          title: 'Unduh hanya lewat Wi-Fi',
+                          subtitle: 'Hemat kuota data seluler',
+                          value: data.wifiOnly,
+                          onChanged: (v) => unawaited(_setWifiOnly(v)),
+                        ),
+                        _MenuSegmentedRow(
+                          icon: Icons.download_rounded,
+                          title: 'Batas penyimpanan unduhan',
+                          subtitle: 'Unduhan terlama terhapus bila penuh',
+                          options: const [
+                            '2 GB',
+                            '5 GB',
+                            '10 GB',
+                            'Tanpa batas',
+                          ],
+                          selected: data.storageLimit,
+                          onSelected: (v) => unawaited(_setStorageLimit(v)),
+                        ),
+                      ],
+                    ),
+
+                    const SizedBox(height: 22),
+
+                    // ===== TAMPILAN & LAINNYA =====
+                    const _SectionHeader('TAMPILAN & LAINNYA'),
+                    _MenuCard(
+                      children: [
+                        _MenuSwitchRow(
+                          icon: Icons.dark_mode_outlined,
+                          title: 'Tema gelap',
+                          subtitle: 'Nyaman untuk nonton malam hari',
+                          value: true,
+                          onChanged: (_) {
+                            ref
+                                .read(toastProvider.notifier)
+                                .showInfo(
+                                  'Tema gelap',
+                                  'Pilem menggunakan tema gelap tunggal.',
+                                );
+                          },
+                        ),
+                        _MenuSegmentedRow(
+                          icon: Icons.grid_view_rounded,
+                          title: 'Ukuran poster',
+                          options: const ['Kecil', 'Sedang', 'Besar'],
+                          selected: data.posterSize,
+                          onSelected: (v) => unawaited(_setPosterSize(v)),
+                        ),
+                        _MenuSwitchRow(
+                          icon: Icons.notifications_none_rounded,
+                          title: 'Notifikasi episode baru',
+                          subtitle: 'Untuk serial di Watchlist',
+                          value: data.notifyNewEpisode,
+                          onChanged: (v) => unawaited(_setNotifyNewEpisode(v)),
+                        ),
+                        _MenuTapRow(
+                          icon: Icons.language_rounded,
+                          title: 'Bahasa antarmuka',
+                          trailingValue: 'Indonesia',
+                          onTap: () {
+                            ref
+                                .read(toastProvider.notifier)
+                                .showInfo(
+                                  'Bahasa antarmuka',
+                                  'Bahasa Indonesia aktif.',
+                                );
+                          },
+                        ),
+                      ],
+                    ),
+
+                    const SizedBox(height: 22),
+
+                    // ===== TENTANG =====
+                    const _SectionHeader('TENTANG'),
+                    _MenuCard(
+                      children: [
+                        _MenuTapRow(
+                          key: const ValueKey('about-pilem-tile'),
+                          icon: Icons.info_outline_rounded,
+                          title: 'Tentang Pilem',
+                          subtitle: 'Versi $pilemCurrentVersion',
+                          onTap: _onVersionTap,
+                        ),
+                      ],
+                    ),
+
+                    // ===== PENGATURAN LANJUTAN (TERSEMBUNYI) =====
+                    if (_advancedUnlocked) ...[
+                      const SizedBox(height: 24),
+                      const _SectionHeader(
+                        'PENGATURAN LANJUTAN',
+                        color: PilemColors.danger,
+                      ),
+                      _MenuCard(
+                        borderColor: PilemColors.danger.withValues(alpha: 0.35),
+                        children: [
+                          _MenuSegmentedRow(
+                            icon: Icons.tune_rounded,
+                            title: 'Mode sumber',
+                            subtitle:
+                                'Otomatis memilih sumber terbaik sesuai kategori judul.',
+                            options: const ['Otomatis', 'Manual'],
+                            selected: data.sourceMode,
+                            onSelected: (v) => unawaited(_setSourceMode(v)),
+                          ),
+                          if (data.sourceMode == 'Manual')
+                            for (final row in data.providers.where(
+                              (p) => const [
+                                'pusatfilm21',
+                                '4khdhub',
+                                'samehadaku',
+                                'moviebox',
+                              ].contains(p.providerKey),
+                            ))
+                                _MenuSwitchRow(
+                                  switchKey: ValueKey(
+                                    'provider-switch-${row.providerKey}',
+                                  ),
+                                  icon: Icons.dns_outlined,
+                                  title: row.displayName,
+                                  subtitle: row.lastError ?? 'Aktif di katalog',
+                                  value: row.enabled,
+                                  onChanged: (v) =>
+                                      unawaited(_toggleProvider(row, v)),
+                                ),
+                          _MenuInputRow(
+                            fieldKey: const ValueKey('pusatfilm-domain-field'),
+                            saveKey: const ValueKey('pusatfilm-domain-save-btn'),
+                            icon: Icons.dns_rounded,
+                            title: 'Alamat server film Indonesia',
+                            subtitle: 'Ubah bila domain pindah',
+                            controller: _pusatFilmUrlController,
+                            hint: defaultPusatFilmBaseUrl,
+                            onSave: () => unawaited(_savePusatFilmUrl()),
+                          ),
+                          _MenuInputRow(
+                            fieldKey: const ValueKey('samehadaku-domain-field'),
+                            saveKey: const ValueKey(
+                              'samehadaku-domain-save-btn',
+                            ),
+                            icon: Icons.dns_rounded,
+                            title: 'Alamat server anime',
+                            subtitle: 'Ubah bila domain pindah',
+                            controller: _samehadakuUrlController,
+                            hint: defaultSamehadakuBaseUrl,
+                            onSave: () => unawaited(_saveSamehadakuUrl()),
+                          ),
+                          _MenuInputRow(
+                            fieldKey: const ValueKey('subsource-key-field'),
+                            saveKey: const ValueKey('subsource-key-save-btn'),
+                            icon: Icons.subtitles_outlined,
+                            title: 'SubSource API Key',
+                            subtitle: 'Untuk pencarian & unduh subtitle online',
+                            controller: _subSourceKeyController,
+                            hint: 'Masukkan API key SubSource…',
+                            obscureText: true,
+                            onSave: () => unawaited(_saveSubSourceKey()),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.all(14),
+                            child: Wrap(
+                              spacing: 10,
+                              runSpacing: 10,
+                              children: [
+                                OutlinedButton.icon(
+                                  onPressed: _checkingUpdate
+                                      ? null
+                                      : () => unawaited(_checkUpdates()),
+                                  icon: const Icon(
+                                    Icons.system_update_alt_rounded,
+                                    size: 17,
+                                  ),
+                                  label: Text(
+                                    _checkingUpdate
+                                        ? 'Memeriksa…'
+                                        : 'Periksa Pembaruan',
+                                  ),
+                                ),
+                                OutlinedButton.icon(
+                                  onPressed: () => unawaited(_clearCache()),
+                                  icon: const Icon(
+                                    Icons.cleaning_services_outlined,
+                                    size: 17,
+                                  ),
+                                  label: const Text('Bersihkan Cache'),
+                                ),
+                                OutlinedButton.icon(
+                                  onPressed: () => unawaited(_clearHistory()),
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: PilemColors.danger,
+                                    side: BorderSide(
+                                      color: PilemColors.danger.withValues(
+                                        alpha: 0.45,
+                                      ),
+                                    ),
+                                  ),
+                                  icon: const Icon(
+                                    Icons.delete_outline_rounded,
+                                    size: 17,
+                                  ),
+                                  label: const Text('Bersihkan Riwayat'),
+                                ),
+                              ],
                             ),
                           ),
                         ],
-                      ),
-                      _AppearanceTab(activeTheme: data.activeTheme),
-                      _MaintenanceTab(
-                        checkingUpdate: _checkingUpdate,
-                        onCheckForUpdates: _checkForUpdates,
-                        onClearCache: _clearCache,
-                        onClearHistory: _clearHistory,
                       ),
                     ],
-                  );
-                },
+                  ],
+                ),
               ),
             ),
-          ],
-            ),
           ),
+        ),
+        );
+      },
+    );
+  }
+}
+
+class _SettingsData {
+  const _SettingsData({
+    required this.downloadDir,
+    required this.wifiOnly,
+    required this.storageLimit,
+    required this.posterSize,
+    required this.notifyNewEpisode,
+    required this.sourceMode,
+    required this.pusatFilmBaseUrl,
+    required this.samehadakuBaseUrl,
+    required this.subSourceApiKey,
+    required this.providers,
+  });
+
+  final String downloadDir;
+  final bool wifiOnly;
+  final String storageLimit;
+  final String posterSize;
+  final bool notifyNewEpisode;
+  final String sourceMode;
+  final String pusatFilmBaseUrl;
+  final String samehadakuBaseUrl;
+  final String subSourceApiKey;
+  final List<ProviderRow> providers;
+}
+
+class _SectionHeader extends StatelessWidget {
+  const _SectionHeader(this.text, {this.color = PilemColors.textMuted2});
+
+  final String text;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(left: 4, bottom: 8),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontSize: 11.5,
+          fontWeight: FontWeight.w800,
+          letterSpacing: 0.9,
+          color: color,
         ),
       ),
     );
   }
 }
 
-/// Data yang dimuat sekali untuk semua tab pengaturan.
-class _SettingsData {
-  const _SettingsData({
-    required this.downloadDir,
-    required this.autoUpdate,
-    required this.activeTheme,
-    required this.subSourceApiKey,
-    required this.pusatFilmBaseUrl,
-    required this.samehadakuBaseUrl,
-    required this.preferredAudioLanguage,
-    required this.providers,
-  });
+class _MenuCard extends StatelessWidget {
+  const _MenuCard({required this.children, this.borderColor});
 
-  final String downloadDir;
-  final bool autoUpdate;
-  final String activeTheme;
-  final String subSourceApiKey;
-  final String pusatFilmBaseUrl;
-  final String samehadakuBaseUrl;
-  final String preferredAudioLanguage;
-  final List<ProviderRow> providers;
-}
-
-class _SubSourceApiKeyBanner extends StatelessWidget {
-  const _SubSourceApiKeyBanner({
-    required this.hasKey,
-    required this.onEdit,
-  });
-
-  final bool hasKey;
-  final VoidCallback onEdit;
+  final List<Widget> children;
+  final Color? borderColor;
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       decoration: BoxDecoration(
-        color: PilemColors.surfaceRaised,
-        borderRadius: BorderRadius.circular(PilemColors.radiusMd),
-        border: Border.all(color: PilemColors.border),
+        color: PilemColors.surfaceAlt,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: borderColor ?? PilemColors.border),
       ),
+      clipBehavior: Clip.antiAlias,
+      child: Material(
+        color: Colors.transparent,
+        child: Column(
+          children: [
+            for (var i = 0; i < children.length; i++) ...[
+              children[i],
+              if (i < children.length - 1)
+                const Divider(
+                  height: 1,
+                  thickness: 1,
+                  color: PilemColors.border,
+                ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _LeadingIconBadge extends StatelessWidget {
+  const _LeadingIconBadge(this.icon);
+
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 36,
+      height: 36,
+      decoration: BoxDecoration(
+        color: PilemColors.accentSoft,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Icon(icon, size: 18, color: PilemColors.accent),
+    );
+  }
+}
+
+class _MenuTapRow extends StatelessWidget {
+  const _MenuTapRow({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.onTap,
+    this.subtitle,
+    this.trailingValue,
+  });
+
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+  final String? trailingValue;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        child: Row(
+          children: [
+            _LeadingIconBadge(icon),
+            const SizedBox(width: 13),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: const TextStyle(
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w600,
+                      color: PilemColors.text,
+                    ),
+                  ),
+                  if (subtitle != null && subtitle!.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: PilemColors.textMuted,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            if (trailingValue != null) ...[
+              const SizedBox(width: 8),
+              Text(
+                trailingValue!,
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: PilemColors.textMuted,
+                ),
+              ),
+            ],
+            const SizedBox(width: 6),
+            const Icon(
+              Icons.chevron_right_rounded,
+              size: 19,
+              color: PilemColors.textMuted2,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MenuSwitchRow extends StatelessWidget {
+  const _MenuSwitchRow({
+    required this.icon,
+    required this.title,
+    required this.value,
+    required this.onChanged,
+    this.subtitle,
+    this.switchKey,
+  });
+
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+  final Key? switchKey;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
       child: Row(
         children: [
-          const Icon(
-            Icons.subtitles_outlined,
-            size: 20,
-            color: PilemColors.accent,
-          ),
-          const SizedBox(width: 12),
+          _LeadingIconBadge(icon),
+          const SizedBox(width: 13),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
               children: [
-                const Text(
-                  'SubSource API Key (Opsional)',
-                  style: TextStyle(
-                    fontSize: 13,
+                Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 14.5,
                     fontWeight: FontWeight.w600,
                     color: PilemColors.text,
                   ),
                 ),
-                Text(
-                  hasKey
-                      ? 'Tersimpan — siap dipakai lewat menu Unduh Subtitle di pemutar.'
-                      : 'Belum diatur — opsional untuk menu Unduh Subtitle (subsource.net) di pemutar.',
-                  style: const TextStyle(
-                    fontSize: 12,
-                    color: PilemColors.textMuted,
+                if (subtitle != null && subtitle!.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: PilemColors.textMuted,
+                    ),
                   ),
-                ),
+                ],
               ],
             ),
           ),
-          const SizedBox(width: 12),
-          OutlinedButton(
-            key: const ValueKey('subsource-key-btn'),
-            onPressed: onEdit,
-            child: Text(hasKey ? 'Ubah' : 'Atur'),
+          const SizedBox(width: 8),
+          Switch(key: switchKey, value: value, onChanged: onChanged),
+        ],
+      ),
+    );
+  }
+}
+
+class _MenuSegmentedRow extends StatelessWidget {
+  const _MenuSegmentedRow({
+    required this.icon,
+    required this.title,
+    required this.options,
+    required this.selected,
+    required this.onSelected,
+    this.subtitle,
+  });
+
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+  final List<String> options;
+  final String selected;
+  final ValueChanged<String> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              _LeadingIconBadge(icon),
+              const SizedBox(width: 13),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: const TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w600,
+                        color: PilemColors.text,
+                      ),
+                    ),
+                    if (subtitle != null && subtitle!.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle!,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: PilemColors.textMuted,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              for (var i = 0; i < options.length; i++) ...[
+                Expanded(
+                  child: Material(
+                    color: selected == options[i]
+                        ? PilemColors.accent
+                        : Colors.white.withValues(alpha: 0.06),
+                    borderRadius: BorderRadius.circular(11),
+                    child: InkWell(
+                      onTap: () => onSelected(options[i]),
+                      borderRadius: BorderRadius.circular(11),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          vertical: 9,
+                          horizontal: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(11),
+                          border: Border.all(
+                            color: selected == options[i]
+                                ? PilemColors.accent
+                                : PilemColors.border,
+                          ),
+                        ),
+                        alignment: Alignment.center,
+                        child: Text(
+                          options[i],
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            color: selected == options[i]
+                                ? PilemColors.onAccent
+                                : PilemColors.text,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                if (i < options.length - 1) const SizedBox(width: 7),
+              ],
+            ],
           ),
         ],
       ),
@@ -916,474 +1193,114 @@ class _SubSourceApiKeyBanner extends StatelessWidget {
   }
 }
 
-/// Tab Umum: folder unduhan, bahasa audio default, + update otomatis.
-class _GeneralTab extends StatelessWidget {
-  const _GeneralTab({
-    required this.downloadDir,
-    required this.autoUpdate,
-    required this.preferredAudioLanguage,
-    required this.onChangeDownloadDir,
-    required this.onChangePreferredAudioLanguage,
-    required this.onToggleAutoUpdate,
+class _MenuInputRow extends StatelessWidget {
+  const _MenuInputRow({
+    required this.icon,
+    required this.title,
+    required this.controller,
+    required this.hint,
+    required this.onSave,
+    this.subtitle,
+    this.obscureText = false,
+    this.fieldKey,
+    this.saveKey,
   });
 
-  final String downloadDir;
-  final bool autoUpdate;
-  final String preferredAudioLanguage;
-  final VoidCallback onChangeDownloadDir;
-  final ValueChanged<String> onChangePreferredAudioLanguage;
-  final ValueChanged<bool> onToggleAutoUpdate;
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+  final TextEditingController controller;
+  final String hint;
+  final VoidCallback onSave;
+  final bool obscureText;
+  final Key? fieldKey;
+  final Key? saveKey;
 
   @override
   Widget build(BuildContext context) {
-    return ListView(
-      children: [
-        _SettingsRow(
-          label: 'Folder Unduhan',
-          description: 'Lokasi file unduhan disimpan.',
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
             children: [
-              ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxWidth: MediaQuery.sizeOf(context).width < 600 ? 220 : 360,
+              _LeadingIconBadge(icon),
+              const SizedBox(width: 13),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: const TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w600,
+                        color: PilemColors.text,
+                      ),
+                    ),
+                    if (subtitle != null && subtitle!.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle!,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: PilemColors.textMuted,
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
-                child: Text(
-                  downloadDir,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+              ),
+            ],
+          ),
+          const SizedBox(height: 11),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  key: fieldKey,
+                  controller: controller,
+                  obscureText: obscureText,
                   style: const TextStyle(
                     fontSize: 13,
-                    color: PilemColors.textMuted,
+                    color: PilemColors.text,
+                  ),
+                  decoration: InputDecoration(
+                    hintText: hint,
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 11,
+                    ),
+                    filled: true,
+                    fillColor: PilemColors.bg.withValues(alpha: 0.65),
                   ),
                 ),
               ),
-              const SizedBox(width: 12),
-              OutlinedButton(
-                onPressed: onChangeDownloadDir,
-                child: const Text('Ubah'),
-              ),
-            ],
-          ),
-        ),
-        const Divider(height: 1),
-        _SettingsRow(
-          label: 'Bahasa Audio Default',
-          description:
-              'Bahasa audio yang diprioritaskan otomatis pada video multi-audio (seperti 4KHDHub).',
-          trailing: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            decoration: BoxDecoration(
-              color: PilemColors.surfaceRaised,
-              borderRadius: BorderRadius.circular(PilemColors.radiusSm),
-              border: Border.all(color: PilemColors.border),
-            ),
-            child: DropdownButtonHideUnderline(
-              child: DropdownButton<String>(
-                key: const ValueKey('preferred-audio-dropdown'),
-                value: isValidAudioLanguagePreference(preferredAudioLanguage)
-                    ? preferredAudioLanguage
-                    : defaultPreferredAudioLanguage,
-                dropdownColor: PilemColors.surface,
-                style: const TextStyle(fontSize: 13, color: PilemColors.text),
-                iconEnabledColor: PilemColors.textMuted,
-                items: audioLanguageOptions
-                    .map(
-                      (opt) => DropdownMenuItem<String>(
-                        value: opt.code,
-                        child: Text(opt.label),
-                      ),
-                    )
-                    .toList(),
-                onChanged: (value) {
-                  if (value != null && value != preferredAudioLanguage) {
-                    onChangePreferredAudioLanguage(value);
-                  }
-                },
-              ),
-            ),
-          ),
-        ),
-        const Divider(height: 1),
-        _SettingsRow(
-          label: 'Pembaruan Otomatis',
-          description: 'Periksa versi baru saat aplikasi dibuka.',
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                autoUpdate ? 'Aktif' : 'Nonaktif',
-                style: const TextStyle(
-                  fontSize: 13,
-                  color: PilemColors.textMuted,
-                ),
-              ),
               const SizedBox(width: 8),
-              Switch(value: autoUpdate, onChanged: onToggleAutoUpdate),
+              ElevatedButton(
+                key: saveKey,
+                onPressed: onSave,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: PilemColors.accent,
+                  foregroundColor: PilemColors.onAccent,
+                  minimumSize: const Size(0, 42),
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(11),
+                  ),
+                  textStyle: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                child: const Text('Simpan'),
+              ),
             ],
           ),
-        ),
-        const Divider(height: 1),
-        const _SettingsRow(
-          label: 'Versi Aplikasi',
-          description: 'Versi Pilem yang sedang dipakai.',
-          trailing: Text(
-            'v$pilemCurrentVersion',
-            style: TextStyle(fontSize: 13, color: PilemColors.textMuted),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-/// Tab Sumber Konten (S24): daftar provider dengan switch aktif/nonaktif.
-///
-/// Provider M0 (MovieBox, 4KHDHub) bisa diaktifkan/dimatikan. Provider M1
-/// (Dramachi, BDIX, Addons) tampil nonaktif dengan label "M1" dan switch
-/// yang tidak bisa diubah.
-class _ProvidersTab extends StatelessWidget {
-  const _ProvidersTab({
-    required this.providers,
-    required this.pusatFilmBaseUrl,
-    required this.samehadakuBaseUrl,
-    required this.onToggleProvider,
-    required this.onEditPusatFilmBaseUrl,
-    required this.onEditSamehadakuBaseUrl,
-  });
-
-  final List<ProviderRow> providers;
-  final String pusatFilmBaseUrl;
-  final String samehadakuBaseUrl;
-  final void Function(ProviderRow row, bool enabled) onToggleProvider;
-  final VoidCallback onEditPusatFilmBaseUrl;
-  final VoidCallback onEditSamehadakuBaseUrl;
-
-  @override
-  Widget build(BuildContext context) {
-    final activeCount = providers.where((row) => row.enabled).length;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Text(
-          '$activeCount dari ${providers.length} sumber aktif. '
-          'Film Indonesia otomatis memakai PusatFilm21 (cadangan MovieBox), '
-          'anime memakai Samehadaku, film luar memakai 4KHDHub.',
-          style: const TextStyle(fontSize: 14, color: PilemColors.textMuted),
-        ),
-        const SizedBox(height: 12),
-        Expanded(
-          child: ListView.separated(
-            itemCount: providers.length,
-            separatorBuilder: (_, _) => const Divider(height: 1),
-            itemBuilder: (context, index) {
-              final row = providers[index];
-              final isM1 = _SettingsScreenState._isM1Provider(
-                row.providerKey,
-              );
-              return _SettingsRow(
-                label: row.displayName,
-                description: isM1
-                    ? 'Tersedia di M1 — belum bisa dipakai.'
-                    : _providerDescription(
-                        row.providerKey,
-                        pusatFilmBaseUrl: pusatFilmBaseUrl,
-                        samehadakuBaseUrl: samehadakuBaseUrl,
-                      ),
-                trailing: Wrap(
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 8,
-                  runSpacing: 6,
-                  children: [
-                    if (row.providerKey == 'pusatfilm21')
-                      OutlinedButton(
-                        key: const ValueKey('pusatfilm-domain-btn'),
-                        onPressed: onEditPusatFilmBaseUrl,
-                        child: const Text('Domain'),
-                      ),
-                    if (row.providerKey == 'samehadaku')
-                      OutlinedButton(
-                        key: const ValueKey('samehadaku-domain-btn'),
-                        onPressed: onEditSamehadakuBaseUrl,
-                        child: const Text('Domain'),
-                      ),
-                    if (isM1)
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: PilemColors.surfaceRaised,
-                          border: Border.all(color: PilemColors.border),
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: const Text(
-                          'M1',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: PilemColors.textMuted,
-                          ),
-                        ),
-                      ),
-                    Text(
-                      row.enabled ? 'Aktif' : 'Nonaktif',
-                      style: const TextStyle(
-                        fontSize: 13,
-                        color: PilemColors.textMuted,
-                      ),
-                    ),
-                    Switch(
-                      key: ValueKey('provider-switch-${row.providerKey}'),
-                      value: row.enabled,
-                      // M1: switch tidak bisa diubah.
-                      onChanged: isM1
-                          ? null
-                          : (value) => onToggleProvider(row, value),
-                    ),
-                  ],
-                ),
-              );
-            },
-          ),
-        ),
-      ],
-    );
-  }
-
-  static String _providerDescription(
-    String providerKey, {
-    String? pusatFilmBaseUrl,
-    String? samehadakuBaseUrl,
-  }) {
-    return switch (providerKey) {
-      'pusatfilm21' =>
-        'Film Indonesia (Hydrax / Streamtape). Domain: '
-            '${effectivePusatFilmBaseUrl(pusatFilmBaseUrl)}',
-      'samehadaku' =>
-        'Film & serial anime saja (PixelDrain / Blogger, sub Indo). Domain: '
-            '${effectiveSamehadakuBaseUrl(samehadakuBaseUrl)}',
-      'moviebox' =>
-        'Cadangan film/serial Indonesia (default 480p penuh) + subtitle Indonesia.',
-      '4khdhub' => 'Film & serial luar negeri (kualitas 1080p/4K penuh).',
-      'dramachi' => 'Drama Asia.',
-      'bdix_circleftp' => 'Mirror lokal BDIX.',
-      'bdix_dhakaflix' => 'Mirror lokal BDIX.',
-      'addons' => 'Katalog komunitas Stremio.',
-      _ => 'Sumber streaming.',
-    };
-  }
-}
-
-/// Tab Tampilan (S18): tema aktif `pilem` — satu-satunya tema M0.
-///
-/// Tema Mocha/TokyoNight dari target tidak berlaku di Pilem (keputusan
-/// desain 5 Des 2026): tema tunggal `pilem`, jadi tidak ada pemilih tema.
-class _AppearanceTab extends StatelessWidget {
-  const _AppearanceTab({required this.activeTheme});
-
-  final String activeTheme;
-
-  @override
-  Widget build(BuildContext context) {
-    return ListView(
-      children: [
-        _SettingsRow(
-          label: 'Tema Aktif',
-          description:
-              'Tema tunggal M0. Pilihan tema lain tidak tersedia di M0.',
-          trailing: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-            decoration: BoxDecoration(
-              color: PilemColors.accent,
-              borderRadius: BorderRadius.circular(999),
-            ),
-            child: Text(
-              activeTheme,
-              style: const TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-                color: PilemColors.onAccent,
-              ),
-            ),
-          ),
-        ),
-        const Divider(height: 1),
-        const SizedBox(height: 16),
-        const Text(
-          'Pratinjau warna tema',
-          style: TextStyle(
-            fontSize: 14,
-            fontWeight: FontWeight.w600,
-            color: PilemColors.text,
-          ),
-        ),
-        const SizedBox(height: 12),
-        Wrap(
-          spacing: 12,
-          runSpacing: 12,
-          children: const [
-            _Swatch(label: 'Latar', color: PilemColors.bg),
-            _Swatch(label: 'Panel', color: PilemColors.surface),
-            _Swatch(label: 'Panel naik', color: PilemColors.surfaceRaised),
-            _Swatch(label: 'Aksen', color: PilemColors.accent),
-            _Swatch(label: 'Teks', color: PilemColors.text),
-            _Swatch(label: 'Bahaya', color: PilemColors.danger),
-          ],
-        ),
-      ],
-    );
-  }
-}
-
-/// Tab Perawatan: cek pembaruan, bersihkan cache, bersihkan riwayat.
-class _MaintenanceTab extends StatelessWidget {
-  const _MaintenanceTab({
-    required this.checkingUpdate,
-    required this.onCheckForUpdates,
-    required this.onClearCache,
-    required this.onClearHistory,
-  });
-
-  final bool checkingUpdate;
-  final VoidCallback onCheckForUpdates;
-  final VoidCallback onClearCache;
-  final VoidCallback onClearHistory;
-
-  @override
-  Widget build(BuildContext context) {
-    return ListView(
-      children: [
-        _SettingsRow(
-          label: 'Periksa Pembaruan',
-          description:
-              'Cek rilis terbaru di GitHub. M0 tanpa self-update — bila ada '
-              'versi baru, unduh manual dari halaman rilis.',
-          trailing: OutlinedButton(
-            onPressed: checkingUpdate ? null : onCheckForUpdates,
-            child: Text(checkingUpdate ? 'Memeriksa…' : 'Periksa Pembaruan'),
-          ),
-        ),
-        const Divider(height: 1),
-        _SettingsRow(
-          label: 'Bersihkan Cache',
-          description:
-              'Hapus seluruh cache pencarian, detail, stream, dan poster.',
-          trailing: OutlinedButton(
-            onPressed: onClearCache,
-            child: const Text('Bersihkan Cache'),
-          ),
-        ),
-        const Divider(height: 1),
-        _SettingsRow(
-          label: 'Bersihkan Riwayat',
-          description:
-              'Hapus seluruh riwayat tontonan. Tindakan ini tidak bisa '
-              'dibatalkan.',
-          trailing: OutlinedButton(
-            onPressed: onClearHistory,
-            style: OutlinedButton.styleFrom(
-              foregroundColor: PilemColors.danger,
-              side: const BorderSide(color: PilemColors.danger),
-            ),
-            child: const Text('Bersihkan Riwayat'),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-/// Satu baris pengaturan (komponen 16: SettingsRow).
-class _SettingsRow extends StatelessWidget {
-  const _SettingsRow({
-    required this.label,
-    required this.description,
-    required this.trailing,
-  });
-
-  final String label;
-  final String description;
-  final Widget trailing;
-
-  @override
-  Widget build(BuildContext context) {
-    final compact = MediaQuery.sizeOf(context).width < 600;
-    final labelBlock = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(
-          label,
-          style: const TextStyle(
-            fontSize: 14,
-            fontWeight: FontWeight.w600,
-            color: PilemColors.text,
-          ),
-        ),
-        const SizedBox(height: 2),
-        Text(
-          description,
-          style: const TextStyle(
-            fontSize: 12,
-            color: PilemColors.textMuted,
-          ),
-        ),
-      ],
-    );
-    return Container(
-      constraints: const BoxConstraints(minHeight: 56),
-      padding: const EdgeInsets.symmetric(vertical: 12),
-      child: compact
-          ? Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                labelBlock,
-                const SizedBox(height: 10),
-                trailing,
-              ],
-            )
-          : Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                Expanded(child: labelBlock),
-                const SizedBox(width: 16),
-                trailing,
-              ],
-            ),
-    );
-  }
-}
-
-/// Contoh warna (swatch) pratinjau tema.
-class _Swatch extends StatelessWidget {
-  const _Swatch({required this.label, required this.color});
-
-  final String label;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: 48,
-          height: 48,
-          decoration: BoxDecoration(
-            color: color,
-            border: Border.all(color: PilemColors.border),
-            borderRadius: BorderRadius.circular(PilemColors.radiusMd),
-          ),
-        ),
-        const SizedBox(height: 4),
-        Text(
-          label,
-          style: const TextStyle(fontSize: 12, color: PilemColors.textMuted),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }

@@ -1,10 +1,43 @@
 import 'package:material_ui/material_ui.dart' hide Title;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../app_shell.dart';
 import '../design/pilem_theme.dart';
 import '../models/catalog.dart';
 import '../services/fourkhdhub_client.dart';
+
+/// Logo resmi Pilem (`assets/logo/pilem-logo.png`) dengan fallback ikon play.
+class PilemBrandLogo extends StatelessWidget {
+  const PilemBrandLogo({super.key, this.size = 34, this.radius = 10});
+
+  final double size;
+  final double radius;
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(radius),
+      child: Image.asset(
+        'assets/logo/pilem-logo.png',
+        width: size,
+        height: size,
+        fit: BoxFit.cover,
+        errorBuilder: (context, error, stackTrace) {
+          return Container(
+            width: size,
+            height: size,
+            color: PilemColors.accent,
+            alignment: Alignment.center,
+            child: Icon(
+              Icons.play_arrow_rounded,
+              size: size * 0.62,
+              color: PilemColors.onAccent,
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
 
 /// Callback buka detail judul. [resumePosition] adalah posisi
 /// lanjut-menonton (nol bila mulai dari awal).
@@ -246,9 +279,9 @@ class PilemNetworkImage extends StatelessWidget {
 // PosterCard (gaya preview resmi Pilem)
 // ---------------------------------------------------------------------------
 
-/// Kartu poster rasio 2:3 dengan pill gelap overlay (tipe, kualitas/season,
-/// rating bintang emas, provider), dukungan angka ranking besar untuk baris
-/// Trending, serta bar progres untuk Lanjutkan Menonton.
+/// Kartu poster rasio 2:3 gaya editorial Pilem (tanpa lencana provider).
+/// Mendukung angka ranking besar bergaris hijau zamrud untuk Top 10 serta
+/// bar progres untuk Lanjut Nonton.
 class PosterCard extends StatefulWidget {
   const PosterCard({
     super.key,
@@ -278,19 +311,32 @@ class _PosterCardState extends State<PosterCard> {
   Widget build(BuildContext context) {
     final title = widget.title;
     final rank = widget.rank;
-    final topRightLabel = title.mediaType == MediaType.series
-        ? 'S${title.seasonCount ?? 1}'
-        : (title.qualityBadges.isNotEmpty ? title.qualityBadges.first : 'HD');
-    final typeLabel = title.mediaType == MediaType.series ? 'TV' : 'MOVIE';
 
     final posterBox = AspectRatio(
       aspectRatio: 2 / 3,
-      child: AnimatedScale(
-        scale: _hovered ? 1.02 : 1.0,
+      child: AnimatedContainer(
         duration: const Duration(milliseconds: 180),
         curve: Curves.easeOut,
-        child: ClipRRect(
+        decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(PilemColors.radiusMd),
+          border: Border.all(
+            color: _hovered
+                ? PilemColors.accent.withValues(alpha: 0.6)
+                : PilemColors.border,
+            width: _hovered ? 1.5 : 1,
+          ),
+          boxShadow: _hovered
+              ? [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.5),
+                    blurRadius: 20,
+                    offset: const Offset(0, 10),
+                  ),
+                ]
+              : const [],
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(PilemColors.radiusMd - 1),
           child: Stack(
             fit: StackFit.expand,
             children: [
@@ -299,151 +345,184 @@ class _PosterCardState extends State<PosterCard> {
                 title: title.title,
                 provider: title.provider,
               ),
-              if (rank == null)
+              Positioned.fill(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      stops: const [0.58, 1.0],
+                      colors: [
+                        Colors.transparent,
+                        Colors.black.withValues(alpha: 0.65),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              if (title.imdbRating != null && title.imdbRating! > 0)
                 Positioned(
                   left: 8,
                   top: 8,
-                  child: _DarkPill(label: typeLabel),
-                ),
-              Positioned(
-                right: 8,
-                top: 8,
-                child: _DarkPill(label: topRightLabel),
-              ),
-              if (title.imdbRating != null)
-                Positioned(
-                  left: 8,
-                  bottom: 8,
                   child: _DarkPill(
                     label: title.imdbRating!.toStringAsFixed(1),
-                    leadingIcon: Icons.star,
+                    leadingIcon: Icons.star_rounded,
                     leadingColor: PilemColors.warning,
                     textColor: PilemColors.warning,
                   ),
                 ),
-              Positioned(
-                right: 8,
-                bottom: 8,
-                child: _DarkPill(label: providerDisplayName(title.provider)),
-              ),
             ],
           ),
         ),
       ),
     );
 
-    final subtitleText = title.genres.isNotEmpty
-        ? '${title.mediaType.label} · ${title.genres.take(2).join(", ")}'
-        : title.mediaType.label;
+    final metaParts = <String>[
+      if (title.releaseYear != null) '${title.releaseYear}',
+      title.mediaType.label,
+      if (title.genres.isNotEmpty) title.genres.first,
+    ];
+    final subtitleText = metaParts.join(' · ');
 
-    final cardContent = SizedBox(
-      width: widget.width,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Stack(
-            clipBehavior: Clip.none,
-            children: [
-              Padding(
-                padding: EdgeInsets.only(top: rank != null ? 14 : 0),
-                child: posterBox,
-              ),
-              if (rank != null)
-                Positioned(
-                  left: -2,
-                  top: -2,
-                  child: Text(
-                    '$rank',
-                    style: const TextStyle(
-                      fontSize: 56,
-                      height: 1,
-                      fontWeight: FontWeight.w900,
-                      color: PilemColors.text,
-                      shadows: [
-                        Shadow(
-                          color: Colors.black,
-                          blurRadius: 10,
-                          offset: Offset(0, 2),
-                        ),
-                        Shadow(
-                          color: Colors.black,
-                          blurRadius: 2,
-                        ),
-                      ],
+    final Widget cardContent;
+    if (rank != null) {
+      final posterW = (widget.width ?? 148).clamp(108.0, 220.0);
+      cardContent = SizedBox(
+        width: posterW + 38,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            SizedBox(
+              width: 48,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.bottomRight,
+                child: Stack(
+                  children: [
+                    Text(
+                      '$rank',
+                      style: TextStyle(
+                        fontSize: 96,
+                        height: 0.82,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: -4,
+                        foreground: Paint()
+                          ..style = PaintingStyle.stroke
+                          ..strokeWidth = 2.6
+                          ..color = PilemColors.accent,
+                      ),
                     ),
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Flexible(
-                child: Text(
-                  title.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                    height: 1.25,
-                    color: PilemColors.text,
-                  ),
-                ),
-              ),
-              if (title.releaseYear != null)
-                Text(
-                  ' (${title.releaseYear})',
-                  style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w500,
-                    height: 1.25,
-                    color: PilemColors.textMuted,
-                  ),
-                ),
-            ],
-          ),
-          if (widget.progress != null) ...[
-            const SizedBox(height: 8),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(999),
-              child: LinearProgressIndicator(
-                value: widget.progress!.clamp(0.0, 1.0),
-                minHeight: 6,
-                backgroundColor: PilemColors.surfaceRaised,
-                valueColor: const AlwaysStoppedAnimation<Color>(
-                  PilemColors.accent,
+                    Text(
+                      '$rank',
+                      style: const TextStyle(
+                        fontSize: 96,
+                        height: 0.82,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: -4,
+                        color: PilemColors.bg,
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
-            if (widget.resumeLabel != null) ...[
-              const SizedBox(height: 4),
+            Expanded(
+              child: Transform.translate(
+                offset: const Offset(-10, 0),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    posterBox,
+                    const SizedBox(height: 8),
+                    Text(
+                      title.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        color: PilemColors.text,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitleText,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        color: PilemColors.textMuted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    } else {
+      cardContent = SizedBox(
+        width: widget.width,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            posterBox,
+            const SizedBox(height: 8),
+            Text(
+              title.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w700,
+                height: 1.25,
+                color: PilemColors.text,
+              ),
+            ),
+            if (widget.progress != null) ...[
+              const SizedBox(height: 6),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(999),
+                child: LinearProgressIndicator(
+                  value: widget.progress!.clamp(0.0, 1.0),
+                  minHeight: 5,
+                  backgroundColor: PilemColors.surfaceRaised,
+                  valueColor: const AlwaysStoppedAnimation<Color>(
+                    PilemColors.accent,
+                  ),
+                ),
+              ),
+              if (widget.resumeLabel != null) ...[
+                const SizedBox(height: 4),
+                Text(
+                  widget.resumeLabel!,
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    color: PilemColors.textMuted,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ] else ...[
+              const SizedBox(height: 2),
               Text(
-                widget.resumeLabel!,
+                subtitleText,
                 style: const TextStyle(
-                  fontSize: 12,
+                  fontSize: 11.5,
                   color: PilemColors.textMuted,
                 ),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
             ],
-          ] else ...[
-            const SizedBox(height: 2),
-            Text(
-              subtitleText,
-              style: const TextStyle(
-                fontSize: 13,
-                color: PilemColors.textMuted,
-              ),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
           ],
-        ],
-      ),
-    );
+        ),
+      );
+    }
 
     if (widget.onTap == null) return cardContent;
     return MouseRegion(
@@ -863,17 +942,7 @@ class PilemFooter extends StatelessWidget {
                 ),
                 SizedBox(height: 6),
                 Text(
-                  'Pilem adalah aplikasi desktop Windows untuk menonton dan '
-                  'mengunduh film serta serial dari provider pilihanmu.',
-                  style: TextStyle(
-                    fontSize: 13,
-                    height: 1.5,
-                    color: PilemColors.textMuted,
-                  ),
-                ),
-                SizedBox(height: 12),
-                Text(
-                  'Pilem 0.1.0  ·  M0  ·  Bahasa Indonesia',
+                  'Pilem by cndr.id  ·  Bahasa Indonesia',
                   style: TextStyle(
                     fontSize: 13,
                     color: PilemColors.textMuted,

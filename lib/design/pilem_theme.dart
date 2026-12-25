@@ -2,31 +2,34 @@ import 'package:material_ui/material_ui.dart';
 
 /// Tema tunggal `pilem` — satu-satunya sumber warna aplikasi.
 ///
-/// Palet resmi Pilem (sesuai preview desain): latar hampir hitam kehijauan
-/// (`#0A0F0D`), panel `#1E2629`, raised `#283237`, border `#333F45`, aksen hijau
-/// zamrud `#19C57D`, bintang emas `#F5C518`, dan bahaya oranye `#F97316`.
+/// Palet terkunci Pilem (`design.md`): latar `#0A0F0D`, teks `#ECFDF5`,
+/// panel `#1E2629` & `#151D1F`, aksen hijau zamrud `#19C57D`, bahaya oranye
+/// `#F97316`, dan bintang emas `#F5C518`.
 abstract final class PilemColors {
   static const Color bg = Color(0xFF0A0F0D);
   static const Color surface = Color(0xFF1E2629);
+  static const Color surfaceAlt = Color(0xFF151D1F);
   static const Color surfaceRaised = Color(0xFF283237);
-  static const Color border = Color(0xFF333F45);
-  static const Color borderInput = Color(0xFF333F45);
-  static const Color text = Color(0xFFFFFFFF);
-  static const Color textMuted = Color(0xFF9A9A9A);
-  static const Color textMuted2 = Color(0xFFB3B3B3);
+  static const Color glass = Color(0xDB1E2629);
+  static const Color border = Color(0x17ECFDF5);
+  static const Color borderStrong = Color(0x24ECFDF5);
+  static const Color borderInput = Color(0x21ECFDF5);
+  static const Color text = Color(0xFFECFDF5);
+  static const Color textMuted = Color(0xFF9DB4AA);
+  static const Color textMuted2 = Color(0xFF6E857B);
   static const Color accent = Color(0xFF19C57D);
-  static const Color accentHover = Color(0xFF2BD98F);
-  static const Color accentDark = Color(0xFF0E9E63);
+  static const Color accentHover = Color(0xFF22D68A);
+  static const Color accentDark = Color(0xFF0E9B62);
   static const Color accentSoft = Color(0x2919C57D);
-  static const Color onAccent = Color(0xFFFFFFFF);
+  static const Color onAccent = Color(0xFF04241A);
   static const Color danger = Color(0xFFF97316);
-  static const Color success = Color(0xFF10B981);
+  static const Color success = Color(0xFF19C57D);
   static const Color warning = Color(0xFFF5C518);
 
-  /// Radius dari tokens.json: sm 4, md 8, lg 12.
-  static const double radiusSm = 4;
-  static const double radiusMd = 8;
-  static const double radiusLg = 12;
+  /// Radius editorial: sm 8, md 14, lg 18.
+  static const double radiusSm = 8;
+  static const double radiusMd = 14;
+  static const double radiusLg = 18;
 }
 
 /// Lebar maksimum konten utama (`double.infinity` agar konten mengisi penuh

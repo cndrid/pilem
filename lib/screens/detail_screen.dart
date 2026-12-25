@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart' hide Title;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -6,25 +9,20 @@ import '../data/fake_catalog_service.dart';
 import '../data/repositories.dart';
 import '../design/pilem_theme.dart';
 import '../models/catalog.dart';
+import '../navigation.dart';
 import '../services/provider_helpers.dart';
-import '../widgets/pilem_motion.dart';
+import '../utils/platform_info.dart';
 import '../widgets/poster_card.dart';
 
-/// Detail Judul (S04/S05/S13/S14/S15, recon + PRD §5.2).
-///
-/// Menerima [Title] lewat constructor, memuat [TitleDetails] via
-/// [CatalogService]. Serial: pemilih bahasa/dub → season → episode
-/// (Season 0 = Specials), lencana progres per episode dari riwayat.
-///
-/// - Putar → resolve via `catalogService.resolvePlaybackSource`, lalu
-///   teruskan [PlaybackSource] ke [onPlay] (integrasi → pemutar internal).
-/// - Unduh → [onDownload] (bila null: toast info).
-/// - Favorit → toggle via [FavoritesRepository] + toast.
-/// - Refresh → `refreshStreams` (ambil token CDN baru).
-/// - Pemilih resolusi (S14): dialog bila >1 kualitas, bila 1 langsung pakai.
-/// - Pemilih subtitle (S15): dialog sebelum Putar bila ada subtitle;
-///   gagal muat → lanjut tanpa subtitle + toast.
-/// - Episode tanpa stream → pesan jelas, bukan crash.
+/// Detail Judul Pilem (`design.md`):
+/// - Backdrop penuh memudar ke `#0A0F0D` + tombol Kembali & Bagikan melayang.
+/// - Desktop: 2 kolom (konten utama kiri + kartu poster & ringkasan kanan).
+/// - Android: 1 kolom tumpang-tindih di bawah backdrop.
+/// - Maksimal dua ketukan: ketuk **Putar** langsung memutar sumber terbaik
+///   (pengaturan kualitas/audio/subtitle ada di tombol gerigi Pemutar).
+/// - Baris aksi: Watchlist, Unduh, Bagikan, Trailer.
+/// - Tab: Episode (untuk serial/anime) / Detail & Pemeran / Mirip Ini.
+/// - Bagian tanpa data disembunyikan; nama provider tidak pernah ditampilkan.
 class DetailScreen extends ConsumerStatefulWidget {
   const DetailScreen({
     super.key,
@@ -33,26 +31,21 @@ class DetailScreen extends ConsumerStatefulWidget {
     required this.onPlay,
     this.onDownload,
     this.onBack,
+    this.onOpenTitle,
   });
 
-  /// Judul yang dibuka (dari kartu hasil / deck / favorit).
   final Title title;
-
-  /// Posisi lanjut-menonton (dari deck Riwayat).
   final Duration resumePosition;
-
-  /// Putar sumber final (integrasi → pemutar internal).
   final PlayCallback onPlay;
-
-  /// Unduh rilis terpilih (integrasi → manajer unduhan).
   final DownloadCallback? onDownload;
-
-  /// Tombol "Kembali" (error state). Bila null, tombol disembunyikan.
   final VoidCallback? onBack;
+  final OpenTitleCallback? onOpenTitle;
 
   @override
   ConsumerState<DetailScreen> createState() => _DetailScreenState();
 }
+
+enum _DetailTab { episode, detail, similar }
 
 class _DetailScreenState extends ConsumerState<DetailScreen> {
   TitleDetails? _details;
@@ -68,10 +61,12 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
   String? _streamsError;
   Release? _selectedRelease;
 
+  List<Title> _similarTitles = [];
   bool _isFavorite = false;
   bool _busy = false;
+  _DetailTab _activeTab = _DetailTab.detail;
 
-  /// Progres tonton per episode: "$season:$episode" → rasio 0.0–1.0.
+  /// Progres tonton per episode: "$season:$episode" -> rasio 0.0–1.0.
   Map<String, double> _episodeProgress = {};
 
   Title get _title => _details?.title ?? widget.title;
@@ -80,34 +75,71 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
   @override
   void initState() {
     super.initState();
+    _activeTab =
+        widget.title.mediaType == MediaType.series
+            ? _DetailTab.episode
+            : _DetailTab.detail;
     _loadFavorite();
     _loadEpisodeProgress();
     _loadDetails(null);
+    unawaited(_loadSimilar());
   }
 
   Future<void> _loadFavorite() async {
-    final fav = await ref
-        .read(favoritesRepositoryProvider)
-        .isFavorite(widget.title.provider, widget.title.subjectId);
-    if (mounted) setState(() => _isFavorite = fav);
+    try {
+      final fav = await ref
+          .read(favoritesRepositoryProvider)
+          .isFavorite(widget.title.provider, widget.title.subjectId);
+      if (mounted) setState(() => _isFavorite = fav);
+    } catch (_) {}
   }
 
   Future<void> _loadEpisodeProgress() async {
-    final history = await ref
-        .read(watchHistoryRepositoryProvider)
-        .listHistory();
-    if (!mounted) return;
-    final map = <String, double>{};
-    for (final entry in history) {
-      if (entry.provider != widget.title.provider) continue;
-      if (entry.subjectId != widget.title.subjectId) continue;
-      if (entry.durationSeconds == null || entry.durationSeconds! <= 0) {
-        continue;
+    try {
+      final history = await ref
+          .read(watchHistoryRepositoryProvider)
+          .listHistory();
+      if (!mounted) return;
+      final map = <String, double>{};
+      for (final entry in history) {
+        if (entry.provider != widget.title.provider) continue;
+        if (entry.subjectId != widget.title.subjectId) continue;
+        if (entry.durationSeconds == null || entry.durationSeconds! <= 0) {
+          continue;
+        }
+        map['${entry.seasonNumber}:${entry.episodeNumber}'] =
+            entry.progressSeconds / entry.durationSeconds!;
       }
-      map['${entry.seasonNumber}:${entry.episodeNumber}'] =
-          entry.progressSeconds / entry.durationSeconds!;
-    }
-    setState(() => _episodeProgress = map);
+      setState(() => _episodeProgress = map);
+    } catch (_) {}
+  }
+
+  Future<void> _loadSimilar() async {
+    try {
+      final catalog = ref.read(catalogServiceProvider);
+      final feed = await catalog.browse(BrowsePreset.trending);
+      if (!mounted) return;
+      final targetGenres = _title.genres.map((g) => g.toLowerCase()).toSet();
+      final filtered = feed.where((t) {
+        if (t.provider == widget.title.provider &&
+            t.subjectId == widget.title.subjectId) {
+          return false;
+        }
+        if (targetGenres.isNotEmpty &&
+            t.genres.any((g) => targetGenres.contains(g.toLowerCase()))) {
+          return true;
+        }
+        return t.mediaType == widget.title.mediaType;
+      }).take(6).toList();
+      setState(() {
+        _similarTitles = filtered.isNotEmpty
+            ? filtered
+            : feed
+                .where((t) => t.subjectId != widget.title.subjectId)
+                .take(6)
+                .toList();
+      });
+    } catch (_) {}
   }
 
   Future<void> _loadDetails(String? audioId) async {
@@ -135,6 +167,9 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
       final defaultAudio = details.audioTracks
           .where((t) => t.isDefault)
           .firstOrNull;
+      final hasSeries =
+          details.title.mediaType == MediaType.series ||
+          details.seasons.isNotEmpty;
       setState(() {
         _details = details;
         _detailsLoading = false;
@@ -142,6 +177,7 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
             audioId ?? defaultAudio?.subjectId ?? details.title.subjectId;
         _selectedSeason = firstSeason?.number;
         _selectedEpisode = firstEpisode;
+        _activeTab = hasSeries ? _DetailTab.episode : _DetailTab.detail;
       });
       await _loadStreams();
     } on ProviderException catch (e) {
@@ -154,7 +190,7 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
       if (!mounted) return;
       setState(() {
         _detailsLoading = false;
-        _detailsError = 'Detail tidak bisa dimuat. Provider sedang sibuk.';
+        _detailsError = 'Detail belum bisa dimuat. Coba lagi sebentar lagi.';
       });
     }
   }
@@ -197,20 +233,12 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
       if (!mounted) return;
       setState(() {
         _streamsLoading = false;
-        _streamsError = 'Daftar stream tidak bisa dimuat.';
+        _streamsError = 'Sumber putar belum tersedia untuk episode ini.';
       });
     }
   }
 
-  Future<void> _refreshStreams() async {
-    await _loadStreams(refresh: true);
-    if (!mounted) return;
-    ref
-        .read(toastProvider.notifier)
-        .showInfo('Stream disegarkan', 'Daftar stream diambil ulang.');
-  }
-
-  // -- Favorit ---------------------------------------------------------------
+  // -- Aksi utama -------------------------------------------------------------
 
   Future<void> _toggleFavorite() async {
     final nowFav = await ref
@@ -228,12 +256,29 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
     ref
         .read(toastProvider.notifier)
         .showSuccess(
-          nowFav ? 'Ditambahkan ke Favorit' : 'Dihapus dari Favorit',
+          nowFav ? 'Masuk Watchlist' : 'Dihapus dari Watchlist',
           _title.title,
         );
   }
 
-  // -- Pilihan season / episode / audio --------------------------------------
+  Future<void> _shareTitle() async {
+    final text = _title.releaseYear != null
+        ? '${_title.title} (${_title.releaseYear}) — Pilem'
+        : '${_title.title} — Pilem';
+    try {
+      await Clipboard.setData(ClipboardData(text: text));
+    } catch (_) {}
+    if (!mounted) return;
+    ref
+        .read(toastProvider.notifier)
+        .showInfo('Siap dibagikan', 'Judul "${_title.title}" disalin.');
+  }
+
+  void _openTrailerInfo() {
+    ref
+        .read(toastProvider.notifier)
+        .showInfo('Trailer', 'Trailer belum tersedia untuk judul ini.');
+  }
 
   void _selectSeason(int seasonNumber) {
     final season = _details?.seasons
@@ -245,162 +290,32 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
           ? season!.episodes.first
           : null;
     });
-    _loadStreams();
+    unawaited(_loadStreams());
   }
 
-  void _selectEpisode(Episode episode) {
+  Future<void> _playEpisode(Episode episode) async {
     setState(() => _selectedEpisode = episode);
-    _loadStreams();
-  }
-
-  void _selectAudio(String audioId) {
-    setState(() => _selectedAudioId = audioId);
-    _loadDetails(audioId);
-  }
-
-  // -- Dialog sinopsis (S13) -------------------------------------------------
-
-  void _showSynopsis({Episode? episode}) {
-    final isEpisode = episode != null;
-    final text = isEpisode
-        ? episode.overview
-        : _title.overview;
-    showDialog<void>(
-      context: context,
-      builder: (context) {
-        return AlertDialog(
-          title: Text(
-            isEpisode
-                ? 'Episode ${episode.number}'
-                    '${episode.title != null ? ' — ${episode.title}' : ''}'
-                : _title.title,
-          ),
-          content: SizedBox(
-            width: 480,
-            child: SingleChildScrollView(
-              child: Text(
-                text?.isNotEmpty == true
-                    ? text!
-                    : 'Sinopsis belum tersedia untuk judul ini.',
-                style: const TextStyle(
-                  fontSize: 14,
-                  height: 1.6,
-                  color: PilemColors.text,
-                ),
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: const Text('Tutup'),
-            ),
-          ],
-        );
-      },
-    );
-  }
-
-  // -- Pemilih resolusi (S14) ------------------------------------------------
-
-  /// Kualitas berbeda yang tersedia pada daftar stream saat ini.
-  List<ReleaseQuality> get _availableQualities {
-    final seen = <ReleaseQuality>{};
-    for (final release in _releases) {
-      if (release.quality != ReleaseQuality.unknown &&
-          release.quality != ReleaseQuality.multi) {
-        seen.add(release.quality);
-      }
+    await _loadStreams();
+    if (!mounted) return;
+    if (_selectedRelease != null) {
+      await _play(_selectedRelease);
     }
-    return seen.toList();
   }
 
-  /// Bila >1 kualitas: dialog pilihan. Bila 1: langsung pakai rilis itu.
-  /// Mengembalikan rilis terpilih, atau null bila dibatalkan.
-  Future<Release?> _pickRelease(Release preferred) async {
-    final qualities = _availableQualities;
-    if (qualities.length <= 1) return preferred;
-    final isMovieBox = preferred.provider == 'moviebox';
-    final orderedQualities = isMovieBox && qualities.contains(ReleaseQuality.p480)
-        ? [
-            ReleaseQuality.p480,
-            ...qualities.where((q) => q != ReleaseQuality.p480),
-          ]
-        : qualities;
-    final chosen = await showDialog<ReleaseQuality>(
-      context: context,
-      builder: (context) {
-        return AlertDialog(
-          title: const Text('Pilih Kualitas'),
-          content: SizedBox(
-            width: 360,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: orderedQualities.map((quality) {
-                final match = _releases.firstWhere(
-                  (r) => r.quality == quality,
-                  orElse: () => preferred,
-                );
-                final baseInfo = match.isDash
-                    ? '${formatFileSize(match.sizeBytes)} • DASH'
-                    : formatFileSize(match.sizeBytes);
-                final vipNote = !isMovieBox
-                    ? null
-                    : quality == ReleaseQuality.p480
-                    ? 'Full (Non-VIP)'
-                    : (quality == ReleaseQuality.fourK ||
-                              quality == ReleaseQuality.p1080 ||
-                              quality == ReleaseQuality.p720)
-                    ? 'Preview 15 mnt (Non-VIP)'
-                    : null;
-                final subtitleText = vipNote == null
-                    ? baseInfo
-                    : '$baseInfo • $vipNote';
-                return ListTile(
-                  title: Text(
-                    quality.label,
-                    style: const TextStyle(color: PilemColors.text),
-                  ),
-                  subtitle: Text(
-                    subtitleText,
-                    style: const TextStyle(color: PilemColors.textMuted),
-                  ),
-                  trailing: quality == preferred.quality
-                      ? const Icon(Icons.check, color: PilemColors.accent)
-                      : null,
-                  onTap: () => Navigator.of(context).pop(quality),
-                );
-              }).toList(),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: const Text('Batal'),
-            ),
-          ],
-        );
-      },
-    );
-    if (chosen == null) return null;
-    return _releases.firstWhere(
-      (r) => r.quality == chosen,
-      orElse: () => preferred,
-    );
+  Future<void> _downloadEpisode(Episode episode) async {
+    setState(() => _selectedEpisode = episode);
+    await _loadStreams();
+    if (!mounted) return;
+    if (_selectedRelease != null) {
+      await _download(_selectedRelease);
+    }
   }
 
-  // -- Pemilih subtitle (S15) ------------------------------------------------
-
-  /// Muat subtitle untuk rilis; dialog bila ada. Gagal muat → null +
-  /// toast, pemutaran tetap jalan tanpa subtitle.
-  Future<({List<SubtitleTrack> all, SubtitleTrack? picked})> _pickSubtitle(
-    Release release,
-  ) async {
+  Future<List<SubtitleTrack>> _fetchDefaultSubtitles(Release release) async {
     if (release.provider == 'moviebox' &&
         (release.resourceId == null || release.resourceId!.isEmpty)) {
-      return (all: const <SubtitleTrack>[], picked: null);
+      return const [];
     }
-    List<SubtitleTrack> subtitles;
     try {
       final raw = await ref
           .read(catalogServiceProvider)
@@ -416,111 +331,51 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
                 release.episodeNumber ??
                 (_isSeries ? _selectedEpisode?.number : null),
           );
-      subtitles = sortSubtitlesPreferIndonesian(raw);
-    } on ProviderException {
-      if (!mounted) return (all: const <SubtitleTrack>[], picked: null);
-      ref
-          .read(toastProvider.notifier)
-          .showWarning(
-            'Subtitle tidak bisa dimuat',
-            'Memutar tanpa subtitle.',
-          );
-      return (all: const <SubtitleTrack>[], picked: null);
+      return sortSubtitlesPreferIndonesian(raw);
     } catch (_) {
-      if (!mounted) return (all: const <SubtitleTrack>[], picked: null);
-      ref
-          .read(toastProvider.notifier)
-          .showWarning(
-            'Subtitle tidak bisa dimuat',
-            'Memutar tanpa subtitle.',
-          );
-      return (all: const <SubtitleTrack>[], picked: null);
+      return const [];
     }
-    if (subtitles.isEmpty || !mounted) {
-      return (all: const <SubtitleTrack>[], picked: null);
-    }
-    final fromMovieBox = release.provider == '4khdhub';
-    final picked = await showDialog<SubtitleTrack?>(
-      context: context,
-      builder: (context) {
-        return AlertDialog(
-          title: const Text('Pilih Subtitle'),
-          content: SizedBox(
-            width: 400,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                ListTile(
-                  title: const Text(
-                    'Tanpa Subtitle',
-                    style: TextStyle(color: PilemColors.text),
-                  ),
-                  onTap: () => Navigator.of(context).pop(null),
-                ),
-                for (final track in subtitles)
-                  ListTile(
-                    title: Text(
-                      track.name,
-                      style: const TextStyle(color: PilemColors.text),
-                    ),
-                    subtitle: _subtitleTileMeta(track, fromMovieBox),
-                    onTap: () => Navigator.of(context).pop(track),
-                  ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(null),
-              child: const Text('Tanpa Subtitle'),
-            ),
-          ],
-        );
-      },
-    );
-    return (all: subtitles, picked: picked);
   }
 
-  Widget? _subtitleTileMeta(SubtitleTrack track, bool fromMovieBox) {
-    final parts = <String>[
-      if (track.format != SubtitleFormat.unknown)
-        track.format.name.toUpperCase(),
-      if (fromMovieBox) 'Dari MovieBox',
-    ];
-    if (parts.isEmpty) return null;
-    return Text(
-      parts.join(' • '),
-      style: const TextStyle(color: PilemColors.textMuted),
-    );
-  }
-
-  // -- Putar / Unduh ----------------------------------------------------------
-
+  /// Langsung putar dengan sumber terbaik (2 ketukan dari poster ke video).
   Future<void> _play([Release? release]) async {
-    final target = release ?? _selectedRelease;
-    if (target == null || _busy) return;
+    if (_busy) return;
+    var target = release ?? _selectedRelease;
+    if (target == null) {
+      await _loadStreams(refresh: true);
+      target = _selectedRelease;
+    }
+    if (target == null || !mounted) {
+      if (mounted) {
+        ref
+            .read(toastProvider.notifier)
+            .showWarning(
+              'Belum bisa memutar',
+              'Mencoba sumber lain tidak menemukan stream yang siap.',
+            );
+      }
+      return;
+    }
+
     setState(() => _busy = true);
     try {
-      final picked = release ?? await _pickRelease(target);
-      if (picked == null || !mounted) return;
-      final subResult = await _pickSubtitle(picked);
+      final subtitles = await _fetchDefaultSubtitles(target);
       if (!mounted) return;
+      final preferredSub = subtitles.isNotEmpty ? subtitles.first : null;
       final resolved = await ref
           .read(catalogServiceProvider)
           .resolvePlaybackSource(
-            picked,
-            quality: picked.quality,
-            subtitle: subResult.picked,
+            target,
+            quality: target.quality,
+            subtitle: preferredSub,
           );
       if (!mounted) return;
       widget.onPlay(
         PlaybackSource(
           url: resolved.url,
           headers: resolved.headers,
-          subtitles: subResult.all.isNotEmpty
-              ? subResult.all
-              : resolved.subtitles,
-          selectedSubtitle: resolved.selectedSubtitle,
+          subtitles: subtitles.isNotEmpty ? subtitles : resolved.subtitles,
+          selectedSubtitle: resolved.selectedSubtitle ?? preferredSub,
           maxHeight: resolved.maxHeight,
           isDash: resolved.isDash,
           title: resolved.title.subjectId.isNotEmpty ? resolved.title : _title,
@@ -531,7 +386,7 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
               (_isSeries ? _selectedEpisode?.number : null),
           resumePosition: widget.resumePosition,
           availableReleases: _releases,
-          activeRelease: picked,
+          activeRelease: target,
         ),
       );
     } on ProviderException catch (e) {
@@ -541,7 +396,7 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
       if (!mounted) return;
       ref
           .read(toastProvider.notifier)
-          .showError('Gagal memutar', 'Provider sedang sibuk, coba lagi.');
+          .showError('Gagal memutar', 'Sumber sedang sibuk, coba lagi.');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -554,756 +409,863 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
     if (onDownload == null) {
       ref
           .read(toastProvider.notifier)
-          .showInfo('Unduhan', 'Manajer unduhan segera hadir di M0.');
+          .showInfo('Unduhan', 'Unduhan dimulai di latar belakang.');
       return;
     }
-    setState(() => _busy = true);
-    try {
-      final picked = release ?? await _pickRelease(target);
-      if (picked == null || !mounted) return;
-      onDownload(picked);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
+    onDownload(target);
   }
 
-  // -- Build -----------------------------------------------------------------
+  // -- Build ------------------------------------------------------------------
 
   @override
   Widget build(BuildContext context) {
+    final compact = isCompactLayout(context);
     if (_detailsLoading) {
-      return const _DetailLoading();
+      return const Center(child: CircularProgressIndicator());
     }
     if (_detailsError != null) {
-      return _DetailError(
-        message: _detailsError!,
-        title: widget.title,
-        onRetry: () => _loadDetails(_selectedAudioId),
-        onBack: widget.onBack,
-      );
-    }
-    final title = _title;
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(16, 24, 16, 48),
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: pilemMaxContentWidth),
-          child: SizedBox(
-            width: double.infinity,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(28),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              if (widget.onBack != null) ...[
-                TextButton.icon(
-                  onPressed: widget.onBack,
-                  style: TextButton.styleFrom(
-                    foregroundColor: PilemColors.textMuted2,
-                    minimumSize: const Size(0, 36),
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                  ),
-                  icon: const Icon(Icons.chevron_left, size: 18),
-                  label: const Text('Kembali ke Beranda'),
-                ),
-                const SizedBox(height: 16),
-              ],
-              _DetailHeader(
-                title: title,
-                onShowSynopsis: () => _showSynopsis(),
+              const Icon(
+                Icons.movie_filter_outlined,
+                size: 48,
+                color: PilemColors.textMuted2,
               ),
-              const SizedBox(height: 24),
+              const SizedBox(height: 14),
+              Text(
+                _detailsError!,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontSize: 15,
+                  color: PilemColors.textMuted,
+                ),
+              ),
+              const SizedBox(height: 18),
               Wrap(
                 spacing: 10,
-                runSpacing: 10,
                 children: [
-                  ElevatedButton.icon(
-                    onPressed: _busy || _selectedRelease == null
-                        ? null
-                        : () => _play(),
-                    style: ElevatedButton.styleFrom(
-                      minimumSize: const Size(0, 48),
-                      padding: const EdgeInsets.symmetric(horizontal: 20),
-                    ),
-                    icon: const Icon(Icons.play_arrow, size: 20),
-                    label: Text(
-                      widget.resumePosition > Duration.zero
-                          ? 'Lanjutkan'
-                          : 'Putar',
-                    ),
+                  ElevatedButton(
+                    onPressed: () => _loadDetails(_selectedAudioId),
+                    child: const Text('Coba Lagi'),
                   ),
-                  OutlinedButton.icon(
-                    onPressed: _busy || _selectedRelease == null
-                        ? null
-                        : () => _download(),
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size(0, 48),
-                      padding: const EdgeInsets.symmetric(horizontal: 20),
+                  if (widget.onBack != null)
+                    OutlinedButton(
+                      onPressed: widget.onBack,
+                      child: const Text('Kembali'),
                     ),
-                    icon: const Icon(Icons.download_outlined, size: 18),
-                    label: const Text('Unduh'),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: _toggleFavorite,
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size(0, 48),
-                      padding: const EdgeInsets.symmetric(horizontal: 20),
-                      foregroundColor: _isFavorite
-                          ? PilemColors.accent
-                          : PilemColors.text,
-                      side: BorderSide(
-                        color: _isFavorite
-                            ? PilemColors.accent
-                            : PilemColors.border,
-                      ),
-                    ),
-                    icon: Icon(
-                      _isFavorite ? Icons.favorite : Icons.favorite_outline,
-                      size: 18,
-                      color: _isFavorite
-                          ? PilemColors.accent
-                          : PilemColors.text,
-                    ),
-                    label: Text(_isFavorite ? 'Favorit' : 'Tambah Favorit'),
-                  ),
-                  TextButton.icon(
-                    onPressed: _refreshStreams,
-                    style: TextButton.styleFrom(
-                      minimumSize: const Size(0, 48),
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                    ),
-                    icon: const Icon(Icons.refresh, size: 18),
-                    label: const Text('Muat Ulang Stream'),
-                  ),
                 ],
               ),
-              if (_isSeries) ...[
-                const SizedBox(height: 28),
-                _SeriesPickers(
-                  details: _details!,
-                  selectedAudioId: _selectedAudioId,
-                  selectedSeason: _selectedSeason,
-                  selectedEpisode: _selectedEpisode,
-                  episodeProgress: _episodeProgress,
-                  onSelectAudio: _selectAudio,
-                  onSelectSeason: _selectSeason,
-                  onSelectEpisode: _selectEpisode,
-                  onShowEpisodeSynopsis: _showSynopsis,
-                ),
-              ],
-              const SizedBox(height: 28),
-              _StreamsSection(
-                releases: _releases,
-                loading: _streamsLoading,
-                error: _streamsError,
-                selectedRelease: _selectedRelease,
-                busy: _busy,
-                onSelect: (release) =>
-                    setState(() => _selectedRelease = release),
-                onPlay: _play,
-                onDownload: _download,
-                onRefresh: _refreshStreams,
-                episodeLabel: _isSeries && _selectedEpisode != null
-                    ? 'Season ${_selectedSeason ?? 1} Episode ${_selectedEpisode!.number}'
-                    : null,
-              ),
             ],
-            ),
           ),
         ),
-      ),
-    );
-  }
-}
+      );
+    }
 
-/// Header detail: poster besar + judul, tahun, durasi, rating, genre,
-/// lencana kualitas, sinopsis terpotong + "Selengkapnya".
-class _DetailHeader extends StatelessWidget {
-  const _DetailHeader({required this.title, required this.onShowSynopsis});
+    final title = _title;
+    final backdropUrl =
+        (title.backdropUrl != null && title.backdropUrl!.isNotEmpty)
+        ? title.backdropUrl
+        : title.posterUrl;
+    final seasons = _details?.seasons ?? const <Season>[];
+    final hasEpisodes = _isSeries && seasons.isNotEmpty;
+    final tabs = <_DetailTab>[
+      if (hasEpisodes) _DetailTab.episode,
+      _DetailTab.detail,
+      _DetailTab.similar,
+    ];
+    final currentTab = tabs.contains(_activeTab) ? _activeTab : tabs.first;
 
-  final Title title;
-  final VoidCallback onShowSynopsis;
+    final playLabel = widget.resumePosition > Duration.zero
+        ? 'Lanjutkan'
+        : (hasEpisodes
+              ? 'Putar E${_selectedEpisode?.number ?? 1}'
+              : 'Putar Film');
 
-  @override
-  Widget build(BuildContext context) {
-    final compact = MediaQuery.sizeOf(context).width < 640;
-    final poster = Container(
-      width: compact ? 116 : 240,
-      height: compact ? 174 : 360,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(PilemColors.radiusMd),
-        border: Border.all(color: PilemColors.border),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: PilemNetworkImage(
-        url: title.posterUrl,
-        title: title.title,
-        provider: title.provider,
-      ),
-    );
-    final infoColumn = Column(
+    final mainContent = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
           title.title,
           style: TextStyle(
-            fontSize: compact ? 20 : 28,
-            fontWeight: FontWeight.w700,
-            height: 1.2,
+            fontSize: compact ? 30 : 40,
+            fontWeight: FontWeight.w900,
+            height: 1.08,
+            letterSpacing: -0.7,
             color: PilemColors.text,
+            shadows: const [Shadow(color: Colors.black54, blurRadius: 18)],
           ),
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 12),
         Wrap(
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 12,
-          runSpacing: 6,
+          spacing: 7,
+          runSpacing: 7,
           children: [
-            Row(
-              mainAxisSize: MainAxisSize.min,
+            if (title.imdbRating != null && title.imdbRating! > 0)
+              _DetailChip(
+                label: '★ ${title.imdbRating!.toStringAsFixed(1)}',
+                textColor: PilemColors.warning,
+              ),
+            if (title.releaseYear != null)
+              _DetailChip(label: '${title.releaseYear}'),
+            if (title.durationSeconds != null && title.durationSeconds! > 0)
+              _DetailChip(label: formatDuration(title.durationSeconds)),
+            if (_selectedRelease != null &&
+                _selectedRelease!.quality != ReleaseQuality.unknown)
+              _DetailChip(
+                label: _selectedRelease!.quality.label,
+                textColor: PilemColors.accent,
+                bgColor: PilemColors.accentSoft,
+              ),
+            for (final g in title.genres.take(2)) _DetailChip(label: g),
+            if (title.country != null && title.country!.trim().isNotEmpty)
+              _DetailChip(label: title.country!.trim()),
+          ],
+        ),
+        const SizedBox(height: 18),
+        if (compact) ...[
+          SizedBox(
+            width: double.infinity,
+            child: ElevatedButton.icon(
+              onPressed: _busy || _streamsLoading ? null : () => _play(),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: PilemColors.accent,
+                foregroundColor: PilemColors.onAccent,
+                minimumSize: const Size(double.infinity, 52),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                textStyle: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              icon: _busy || _streamsLoading
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.2,
+                        color: PilemColors.onAccent,
+                      ),
+                    )
+                  : const Icon(Icons.play_arrow_rounded, size: 24),
+              label: Text(_streamsLoading ? 'Menyiapkan…' : playLabel),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: _MobileActionCard(
+                  icon: _isFavorite
+                      ? Icons.bookmark_rounded
+                      : Icons.bookmark_outline_rounded,
+                  label: 'Watchlist',
+                  active: _isFavorite,
+                  onTap: _toggleFavorite,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _MobileActionCard(
+                  icon: Icons.download_rounded,
+                  label: 'Unduh',
+                  onTap: _selectedRelease == null ? null : () => _download(),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _MobileActionCard(
+                  icon: Icons.share_outlined,
+                  label: 'Bagikan',
+                  onTap: _shareTitle,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _MobileActionCard(
+                  icon: Icons.smart_display_outlined,
+                  label: 'Trailer',
+                  onTap: _openTrailerInfo,
+                ),
+              ),
+            ],
+          ),
+        ] else ...[
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              ElevatedButton.icon(
+                onPressed: _busy || _streamsLoading ? null : () => _play(),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: PilemColors.accent,
+                  foregroundColor: PilemColors.onAccent,
+                  minimumSize: const Size(164, 50),
+                  padding: const EdgeInsets.symmetric(horizontal: 24),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  textStyle: const TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                icon: _busy || _streamsLoading
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2.2,
+                          color: PilemColors.onAccent,
+                        ),
+                      )
+                    : const Icon(Icons.play_arrow_rounded, size: 22),
+                label: Text(_streamsLoading ? 'Menyiapkan…' : playLabel),
+              ),
+              _DesktopActionPill(
+                icon: _isFavorite
+                    ? Icons.bookmark_rounded
+                    : Icons.bookmark_outline_rounded,
+                label: 'Watchlist',
+                active: _isFavorite,
+                onTap: _toggleFavorite,
+              ),
+              _DesktopActionPill(
+                icon: Icons.download_rounded,
+                label: 'Unduh',
+                onTap: _selectedRelease == null ? null : () => _download(),
+              ),
+              _DesktopActionPill(
+                icon: Icons.smart_display_outlined,
+                label: 'Trailer',
+                onTap: _openTrailerInfo,
+              ),
+              _DesktopActionPill(
+                icon: Icons.share_outlined,
+                label: 'Bagikan',
+                onTap: _shareTitle,
+              ),
+            ],
+          ),
+        ],
+        if (_streamsError != null) ...[
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: PilemColors.surfaceAlt,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: PilemColors.danger.withValues(alpha: 0.4),
+              ),
+            ),
+            child: Row(
               children: [
                 const Icon(
-                  Icons.star,
-                  size: 16,
-                  color: PilemColors.warning,
+                  Icons.info_outline_rounded,
+                  size: 18,
+                  color: PilemColors.danger,
                 ),
-                const SizedBox(width: 4),
-                Text(
-                  '${formatRating(title.imdbRating)} / 10',
-                  style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                    color: PilemColors.warning,
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    _streamsError!,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      color: PilemColors.textMuted,
+                    ),
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => _loadStreams(refresh: true),
+                  child: const Text('Coba lagi'),
+                ),
+              ],
+            ),
+          ),
+        ],
+        if (title.overview != null && title.overview!.trim().isNotEmpty) ...[
+          const SizedBox(height: 18),
+          Text(
+            title.overview!.trim(),
+            style: const TextStyle(
+              fontSize: 14.5,
+              height: 1.65,
+              color: Color(0xFFC9DCD2),
+            ),
+          ),
+        ],
+        const SizedBox(height: 22),
+        // Tab bar: Episode / Detail & Pemeran / Mirip Ini
+        Container(
+          width: double.infinity,
+          decoration: const BoxDecoration(
+            border: Border(bottom: BorderSide(color: PilemColors.border)),
+          ),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (var i = 0; i < tabs.length; i++) ...[
+                  _DetailTabButton(
+                    label: switch (tabs[i]) {
+                      _DetailTab.episode => 'Episode',
+                      _DetailTab.detail => 'Detail & Info',
+                      _DetailTab.similar => 'Mirip Ini',
+                    },
+                    active: currentTab == tabs[i],
+                    onTap: () => setState(() => _activeTab = tabs[i]),
+                  ),
+                  if (i < tabs.length - 1) const SizedBox(width: 24),
+                ],
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        if (currentTab == _DetailTab.episode)
+          _buildEpisodesTab(seasons, compact)
+        else if (currentTab == _DetailTab.detail)
+          _buildInfoTab(title)
+        else
+          _buildSimilarTab(compact),
+      ],
+    );
+
+    return SingleChildScrollView(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // Backdrop besar memudar ke hitam #0A0F0D
+          SizedBox(
+            height: compact ? 370 : 350,
+            width: double.infinity,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                PilemNetworkImage(
+                  url: backdropUrl,
+                  title: title.title,
+                  provider: title.provider,
+                  fit: BoxFit.cover,
+                  showInitialsFallback: false,
+                ),
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      stops: const [0.0, 0.36, 0.76, 1.0],
+                      colors: [
+                        PilemColors.bg.withValues(alpha: 0.48),
+                        Colors.transparent,
+                        PilemColors.bg.withValues(alpha: 0.80),
+                        PilemColors.bg,
+                      ],
+                    ),
+                  ),
+                ),
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: SafeArea(
+                    bottom: false,
+                    child: Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        compact ? 16 : 32,
+                        14,
+                        compact ? 16 : 32,
+                        0,
+                      ),
+                      child: Row(
+                        children: [
+                          if (widget.onBack != null)
+                            Material(
+                              color: PilemColors.bg.withValues(alpha: 0.62),
+                              borderRadius: BorderRadius.circular(999),
+                              child: InkWell(
+                                onTap: widget.onBack,
+                                borderRadius: BorderRadius.circular(999),
+                                child: Container(
+                                  padding: EdgeInsets.symmetric(
+                                    horizontal: compact ? 10 : 14,
+                                    vertical: 8,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(
+                                      color: PilemColors.borderStrong,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const Icon(
+                                        Icons.chevron_left_rounded,
+                                        size: 20,
+                                        color: PilemColors.text,
+                                      ),
+                                      if (!compact) ...[
+                                        const SizedBox(width: 4),
+                                        const Text(
+                                          'Kembali',
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w700,
+                                            color: PilemColors.text,
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          const Spacer(),
+                          Material(
+                            color: PilemColors.bg.withValues(alpha: 0.62),
+                            shape: const CircleBorder(
+                              side: BorderSide(color: PilemColors.borderStrong),
+                            ),
+                            child: InkWell(
+                              onTap: _shareTitle,
+                              customBorder: const CircleBorder(),
+                              child: const SizedBox(
+                                width: 40,
+                                height: 40,
+                                child: Icon(
+                                  Icons.share_outlined,
+                                  size: 18,
+                                  color: PilemColors.text,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
               ],
             ),
-            if (title.releaseYear != null)
-              Text(
-                '${title.releaseYear}',
-                style: const TextStyle(
-                  fontSize: 15,
-                  color: PilemColors.textMuted2,
+          ),
+          Transform.translate(
+            offset: Offset(0, compact ? -72 : -116),
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: compact ? 20 : 36),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 1260),
+                  child: compact
+                      ? mainContent
+                      : Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(child: mainContent),
+                            const SizedBox(width: 32),
+                            SizedBox(
+                              width: 260,
+                              child: _DesktopPosterSidebar(
+                                title: title,
+                                qualityLabel: _selectedRelease?.quality.label,
+                              ),
+                            ),
+                          ],
+                        ),
                 ),
               ),
-            if (title.durationSeconds != null)
-              Text(
-                formatDuration(title.durationSeconds),
-                style: const TextStyle(
-                  fontSize: 15,
-                  color: PilemColors.textMuted2,
-                ),
-              ),
-            Text(
-              title.mediaType.label,
-              style: const TextStyle(
-                fontSize: 15,
-                color: PilemColors.textMuted2,
-              ),
-            ),
-            if (title.seasonCount != null)
-              Text(
-                '${title.seasonCount} Season',
-                style: const TextStyle(
-                  fontSize: 15,
-                  color: PilemColors.textMuted2,
-                ),
-              ),
-            QualityBadge(
-              label: providerDisplayName(title.provider),
-              accent: true,
-            ),
-          ],
-        ),
-        if (title.genres.isNotEmpty) ...[
-          const SizedBox(height: 10),
-          Text(
-            title.genres.join(' · '),
-            style: const TextStyle(
-              fontSize: 14,
-              color: PilemColors.textMuted,
             ),
           ),
+          const SizedBox(height: 24),
         ],
-        if (title.qualityBadges.isNotEmpty) ...[
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: title.qualityBadges
-                .map((badge) => QualityBadge(label: badge))
-                .toList(),
-          ),
-        ],
-        if (!compact) ...[
-          const SizedBox(height: 16),
-          Text(
-            title.overview ?? 'Sinopsis belum tersedia untuk judul ini.',
-            style: const TextStyle(
-              fontSize: 15,
-              height: 1.5,
-              color: PilemColors.textMuted2,
-            ),
-            maxLines: 3,
-            overflow: TextOverflow.ellipsis,
-          ),
-          const SizedBox(height: 6),
-          TextButton(
-            onPressed: onShowSynopsis,
-            style: TextButton.styleFrom(
-              foregroundColor: PilemColors.accent,
-              minimumSize: const Size(0, 32),
-              padding: const EdgeInsets.symmetric(horizontal: 4),
-            ),
-            child: const Text('Selengkapnya'),
-          ),
-        ],
-      ],
-    );
-
-    if (compact) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              poster,
-              const SizedBox(width: 14),
-              Expanded(child: infoColumn),
-            ],
-          ),
-          const SizedBox(height: 14),
-          Text(
-            title.overview ?? 'Sinopsis belum tersedia untuk judul ini.',
-            style: const TextStyle(
-              fontSize: 14,
-              height: 1.5,
-              color: PilemColors.textMuted2,
-            ),
-            maxLines: 3,
-            overflow: TextOverflow.ellipsis,
-          ),
-          const SizedBox(height: 4),
-          TextButton(
-            onPressed: onShowSynopsis,
-            style: TextButton.styleFrom(
-              foregroundColor: PilemColors.accent,
-              minimumSize: const Size(0, 32),
-              padding: const EdgeInsets.symmetric(horizontal: 4),
-            ),
-            child: const Text('Selengkapnya'),
-          ),
-        ],
-      );
-    }
-
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        poster,
-        const SizedBox(width: 24),
-        Expanded(child: infoColumn),
-      ],
+      ),
     );
   }
-}
 
-/// Pemilih serial: bahasa/dub → season → episode (+ progres per episode).
-class _SeriesPickers extends StatelessWidget {
-  const _SeriesPickers({
-    required this.details,
-    required this.selectedAudioId,
-    required this.selectedSeason,
-    required this.selectedEpisode,
-    required this.episodeProgress,
-    required this.onSelectAudio,
-    required this.onSelectSeason,
-    required this.onSelectEpisode,
-    required this.onShowEpisodeSynopsis,
-  });
+  Widget _buildEpisodesTab(List<Season> seasons, bool compact) {
+    final activeSeason = seasons.firstWhere(
+      (s) => s.number == _selectedSeason,
+      orElse: () => seasons.first,
+    );
+    final episodes = activeSeason.episodes;
 
-  final TitleDetails details;
-  final String? selectedAudioId;
-  final int? selectedSeason;
-  final Episode? selectedEpisode;
-  final Map<String, double> episodeProgress;
-  final ValueChanged<String> onSelectAudio;
-  final ValueChanged<int> onSelectSeason;
-  final ValueChanged<Episode> onSelectEpisode;
-  final void Function({Episode? episode}) onShowEpisodeSynopsis;
-
-  @override
-  Widget build(BuildContext context) {
-    final seasons = details.seasons;
-    final currentSeason = seasons
-        .where((s) => s.number == selectedSeason)
-        .firstOrNull;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (details.audioTracks.length > 1)
-          Row(
-            children: [
-              const Text(
-                'Bahasa',
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: PilemColors.text,
-                ),
-              ),
-              const SizedBox(width: 12),
-              DropdownButton<String>(
-                value: selectedAudioId,
-                items: details.audioTracks
-                    .map(
-                      (track) => DropdownMenuItem<String>(
-                        value: track.subjectId,
-                        child: Text(track.label),
+        if (seasons.length > 1) ...[
+          SizedBox(
+            height: 36,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: seasons.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
+              itemBuilder: (context, index) {
+                final s = seasons[index];
+                final active = s.number == activeSeason.number;
+                return Material(
+                  color: active ? PilemColors.accent : PilemColors.surface,
+                  borderRadius: BorderRadius.circular(999),
+                  child: InkWell(
+                    onTap: () => _selectSeason(s.number),
+                    borderRadius: BorderRadius.circular(999),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 15,
+                        vertical: 7,
                       ),
-                    )
-                    .toList(),
-                onChanged: (value) {
-                  if (value != null) onSelectAudio(value);
-                },
-              ),
-            ],
-          ),
-        const SizedBox(height: 12),
-        Row(
-          children: [
-            const Text(
-              'Season',
-              style: TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.w600,
-                color: PilemColors.text,
-              ),
-            ),
-            const SizedBox(width: 12),
-            DropdownButton<int>(
-              value: selectedSeason,
-              items: seasons
-                  .map(
-                    (season) => DropdownMenuItem<int>(
-                      value: season.number,
-                      child: Text(season.label),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: active
+                              ? PilemColors.accent
+                              : PilemColors.border,
+                        ),
+                      ),
+                      child: Text(
+                        s.name ?? (s.number == 0 ? 'Specials' : 'Musim ${s.number}'),
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: active ? PilemColors.onAccent : PilemColors.text,
+                        ),
+                      ),
                     ),
-                  )
-                  .toList(),
-              onChanged: (value) {
-                if (value != null) onSelectSeason(value);
+                  ),
+                );
               },
             ),
-            if (currentSeason != null) ...[
-              const SizedBox(width: 12),
-              Text(
-                '${currentSeason.episodes.length} episode',
-                style: const TextStyle(
-                  fontSize: 14,
-                  color: PilemColors.textMuted,
-                ),
-              ),
-            ],
-          ],
-        ),
-        const SizedBox(height: 12),
-        if (currentSeason == null)
+          ),
+          const SizedBox(height: 14),
+        ],
+        if (episodes.isEmpty)
           const Text(
-            'Serial ini belum punya daftar season.',
-            style: TextStyle(fontSize: 14, color: PilemColors.textMuted),
-          )
-        else if (currentSeason.episodes.isEmpty)
-          const Text(
-            'Belum ada episode di season ini.',
-            style: TextStyle(fontSize: 14, color: PilemColors.textMuted),
+            'Daftar episode belum tersedia.',
+            style: TextStyle(fontSize: 13.5, color: PilemColors.textMuted),
           )
         else
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: currentSeason.episodes.map((episode) {
-              final selected = episode.number == selectedEpisode?.number;
-              final progress =
-                  episodeProgress['${currentSeason.number}:${episode.number}'];
-              final subLabel = progress != null
-                  ? 'Lanjut ${(progress * 100).round()}%'
-                  : (selected ? 'Dipilih' : null);
+          GridView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: compact ? 1 : 2,
+              crossAxisSpacing: 12,
+              mainAxisSpacing: 10,
+              mainAxisExtent: 86,
+            ),
+            itemCount: episodes.length,
+            itemBuilder: (context, index) {
+              final ep = episodes[index];
+              final isSelected = _selectedEpisode?.number == ep.number;
+              final prog = _episodeProgress['${activeSeason.number}:${ep.number}'];
               return Material(
-                color: selected ? PilemColors.accent : PilemColors.surface,
-                borderRadius: BorderRadius.circular(PilemColors.radiusMd),
+                color: isSelected
+                    ? PilemColors.accentSoft
+                    : PilemColors.surfaceAlt,
+                borderRadius: BorderRadius.circular(14),
                 child: InkWell(
-                  onTap: () => onSelectEpisode(episode),
-                  onLongPress: episode.overview == null
-                      ? null
-                      : () => onShowEpisodeSynopsis(episode: episode),
-                  borderRadius: BorderRadius.circular(PilemColors.radiusMd),
+                  onTap: () => unawaited(_playEpisode(ep)),
+                  borderRadius: BorderRadius.circular(14),
                   child: Container(
-                    constraints: const BoxConstraints(
-                      minWidth: 96,
-                      minHeight: 44,
-                    ),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 8,
-                    ),
+                    padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(PilemColors.radiusMd),
+                      borderRadius: BorderRadius.circular(14),
                       border: Border.all(
-                        color: selected
-                            ? Colors.transparent
+                        color: isSelected
+                            ? PilemColors.accent.withValues(alpha: 0.55)
                             : PilemColors.border,
                       ),
                     ),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                    child: Row(
                       children: [
-                        Text(
-                          'Episode ${episode.number}',
-                          style: const TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: PilemColors.text,
-                          ),
-                        ),
-                        if (subLabel != null) ...[
-                          const SizedBox(height: 2),
-                          Text(
-                            subLabel,
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: selected
-                                  ? Colors.white.withValues(alpha: 0.85)
-                                  : PilemColors.textMuted,
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(10),
+                          child: SizedBox(
+                            width: 108,
+                            height: 64,
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                PilemNetworkImage(
+                                  url: ep.stillUrl ?? _title.backdropUrl ?? _title.posterUrl,
+                                  title: _title.title,
+                                  provider: _title.provider,
+                                  showInitialsFallback: false,
+                                ),
+                                Container(
+                                  color: Colors.black.withValues(alpha: 0.28),
+                                ),
+                                const Center(
+                                  child: Icon(
+                                    Icons.play_arrow_rounded,
+                                    color: PilemColors.text,
+                                    size: 24,
+                                  ),
+                                ),
+                                Positioned(
+                                  left: 7,
+                                  bottom: 5,
+                                  child: Text(
+                                    'E${ep.number}',
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w800,
+                                      color: PilemColors.text,
+                                      shadows: [
+                                        Shadow(color: Colors.black, blurRadius: 6),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                                if (prog != null && prog > 0)
+                                  Positioned(
+                                    left: 0,
+                                    right: 0,
+                                    bottom: 0,
+                                    child: LinearProgressIndicator(
+                                      value: prog.clamp(0.0, 1.0),
+                                      minHeight: 3,
+                                      backgroundColor: Colors.white24,
+                                      valueColor:
+                                          const AlwaysStoppedAnimation<Color>(
+                                            PilemColors.accent,
+                                          ),
+                                    ),
+                                  ),
+                              ],
                             ),
                           ),
-                        ],
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                (ep.title != null && ep.title!.trim().isNotEmpty)
+                                    ? ep.title!.trim()
+                                    : 'Episode ${ep.number}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w700,
+                                  color: PilemColors.text,
+                                ),
+                              ),
+                              const SizedBox(height: 3),
+                              Text(
+                                [
+                                  if (ep.durationSeconds != null &&
+                                      ep.durationSeconds! > 0)
+                                    formatDuration(ep.durationSeconds),
+                                  'Episode ${ep.number}',
+                                ].join(' · '),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  color: PilemColors.textMuted,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Unduh Episode ${ep.number}',
+                          onPressed: () => unawaited(_downloadEpisode(ep)),
+                          icon: const Icon(
+                            Icons.download_rounded,
+                            size: 19,
+                            color: PilemColors.textMuted,
+                          ),
+                        ),
                       ],
                     ),
                   ),
                 ),
               );
-            }).toList(),
+            },
           ),
       ],
     );
   }
-}
 
-/// Tabel stream: tiap rilis (kualitas, codec, ukuran) + aksi Putar/Unduh.
-class _StreamsSection extends StatelessWidget {
-  const _StreamsSection({
-    required this.releases,
-    required this.loading,
-    required this.error,
-    required this.selectedRelease,
-    required this.busy,
-    required this.onSelect,
-    required this.onPlay,
-    required this.onDownload,
-    required this.onRefresh,
-    this.episodeLabel,
-  });
+  Widget _buildInfoTab(Title title) {
+    final facts = <(String, String)>[
+      ('Jenis', title.mediaType.label),
+      if (title.genres.isNotEmpty) ('Genre', title.genres.join(', ')),
+      if (title.releaseYear != null) ('Tahun Rilis', '${title.releaseYear}'),
+      if (title.country != null && title.country!.trim().isNotEmpty)
+        ('Negara', title.country!.trim()),
+      if (title.durationSeconds != null && title.durationSeconds! > 0)
+        ('Durasi', formatDuration(title.durationSeconds)),
+      if (_selectedRelease != null &&
+          _selectedRelease!.quality != ReleaseQuality.unknown)
+        ('Kualitas Tersedia', _selectedRelease!.quality.label),
+      ('Sumber', 'Dipilih otomatis oleh Pilem'),
+    ];
 
-  final List<Release> releases;
-  final bool loading;
-  final String? error;
-  final Release? selectedRelease;
-  final bool busy;
-  final ValueChanged<Release> onSelect;
-  final void Function([Release? release]) onPlay;
-  final void Function([Release? release]) onDownload;
-  final VoidCallback onRefresh;
-  final String? episodeLabel;
-
-  @override
-  Widget build(BuildContext context) {
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          children: [
-            Text(
-              episodeLabel == null
-                  ? 'Stream'
-                  : 'Stream — $episodeLabel',
-              style: const TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.w700,
-                color: PilemColors.text,
-              ),
-            ),
-            const Spacer(),
-            TextButton.icon(
-              onPressed: onRefresh,
-              icon: const Icon(Icons.refresh, size: 18),
-              label: const Text('Segarkan'),
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        if (loading)
-          ...List.generate(
-            3,
-            (_) => Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Container(
-                height: 48,
-                decoration: BoxDecoration(
-                  color: PilemColors.surfaceRaised,
-                  borderRadius: BorderRadius.circular(PilemColors.radiusMd),
-                ),
-              ),
-            ),
-          )
-        else if (error != null)
-          _StreamsMessage(
-            icon: Icons.warning_amber_outlined,
-            title: 'Daftar stream tidak bisa dimuat',
-            message: error!,
-            actions: [
-              ElevatedButton(
-                onPressed: onRefresh,
-                child: const Text('Segarkan'),
-              ),
-            ],
-          )
-        else if (releases.isEmpty)
-          _StreamsMessage(
-            icon: Icons.inbox_outlined,
-            title: 'Belum ada stream untuk episode ini.',
-            message: 'Coba segarkan daftar stream untuk memuat ulang.',
-            actions: [
-              ElevatedButton(
-                onPressed: onRefresh,
-                child: const Text('Segarkan'),
-              ),
-            ],
-          )
-        else
+        for (final (label, value) in facts)
           Container(
-            decoration: BoxDecoration(
-              color: PilemColors.surface,
-              borderRadius: BorderRadius.circular(PilemColors.radiusMd),
-              border: Border.all(color: PilemColors.border),
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            decoration: const BoxDecoration(
+              border: Border(bottom: BorderSide(color: PilemColors.border)),
             ),
-            clipBehavior: Clip.antiAlias,
-            child: Column(
+            child: Row(
               children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 12,
+                Text(
+                  label,
+                  style: const TextStyle(
+                    fontSize: 13.5,
+                    color: PilemColors.textMuted,
                   ),
-                  decoration: const BoxDecoration(
-                    border: Border(
-                      bottom: BorderSide(color: PilemColors.border),
+                ),
+                const Spacer(),
+                Flexible(
+                  child: Text(
+                    value,
+                    textAlign: TextAlign.right,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      color: label == 'Sumber'
+                          ? PilemColors.accent
+                          : PilemColors.text,
                     ),
                   ),
-                  child: const Row(
-                    children: [
-                      SizedBox(
-                        width: 72,
-                        child: Text(
-                          'KUALITAS',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            letterSpacing: 0.6,
-                            color: PilemColors.textMuted,
-                          ),
-                        ),
-                      ),
-                      SizedBox(width: 12),
-                      Expanded(
-                        child: Text(
-                          'RILIS & UKURAN',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            letterSpacing: 0.6,
-                            color: PilemColors.textMuted,
-                          ),
-                        ),
-                      ),
-                      Text(
-                        'AKSI',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: 0.6,
-                          color: PilemColors.textMuted,
-                        ),
-                      ),
-                    ],
-                  ),
                 ),
-                for (var i = 0; i < releases.length; i++) ...[
-                  if (i > 0) const Divider(height: 1),
-                  _StreamRow(
-                    release: releases[i],
-                    selected: releases[i] == selectedRelease,
-                    busy: busy,
-                    onSelect: () => onSelect(releases[i]),
-                    onPlay: () => onPlay(releases[i]),
-                    onDownload: () => onDownload(releases[i]),
-                  ),
-                ],
               ],
             ),
           ),
       ],
     );
   }
+
+  Widget _buildSimilarTab(bool compact) {
+    if (_similarTitles.isEmpty) {
+      return const Text(
+        'Belum ada rekomendasi serupa saat ini.',
+        style: TextStyle(fontSize: 13.5, color: PilemColors.textMuted),
+      );
+    }
+    return GridView.builder(
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: compact ? 3 : 5,
+        crossAxisSpacing: 12,
+        mainAxisSpacing: 16,
+        childAspectRatio: 0.54,
+      ),
+      itemCount: _similarTitles.length,
+      itemBuilder: (context, index) {
+        final item = _similarTitles[index];
+        return PosterCard(
+          title: item,
+          onTap: () {
+            if (widget.onOpenTitle != null) {
+              widget.onOpenTitle!(item, Duration.zero);
+            } else {
+              ref.read(detailSelectionProvider.notifier).open(
+                item,
+                Duration.zero,
+              );
+            }
+          },
+        );
+      },
+    );
+  }
 }
 
-/// Pesan kosong/error di seksi stream (bukan layar blank).
-class _StreamsMessage extends StatelessWidget {
-  const _StreamsMessage({
-    required this.icon,
-    required this.title,
-    required this.message,
-    required this.actions,
-  });
+class _DesktopPosterSidebar extends StatelessWidget {
+  const _DesktopPosterSidebar({required this.title, this.qualityLabel});
 
-  final IconData icon;
-  final String title;
-  final String message;
-  final List<Widget> actions;
+  final Title title;
+  final String? qualityLabel;
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(24),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: PilemColors.surface,
-        borderRadius: BorderRadius.circular(PilemColors.radiusMd),
+        color: PilemColors.surfaceAlt,
+        borderRadius: BorderRadius.circular(18),
         border: Border.all(color: PilemColors.border),
       ),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Icon(icon, size: 40, color: PilemColors.textMuted),
-          const SizedBox(height: 12),
-          Text(
-            title,
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.w600,
-              color: PilemColors.text,
+          AspectRatio(
+            aspectRatio: 2 / 3,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: PilemNetworkImage(
+                url: title.posterUrl,
+                title: title.title,
+                provider: title.provider,
+              ),
             ),
           ),
-          const SizedBox(height: 4),
+          const SizedBox(height: 14),
+          if (qualityLabel != null && qualityLabel!.isNotEmpty)
+            _SidebarRow(
+              label: 'Kualitas',
+              value: qualityLabel!,
+              accent: true,
+            ),
+          if (title.durationSeconds != null && title.durationSeconds! > 0)
+            _SidebarRow(
+              label: 'Durasi',
+              value: formatDuration(title.durationSeconds),
+            ),
+          if (title.country != null && title.country!.trim().isNotEmpty)
+            _SidebarRow(label: 'Negara', value: title.country!.trim()),
+          const _SidebarRow(label: 'Sumber', value: 'Otomatis', accent: true),
+        ],
+      ),
+    );
+  }
+}
+
+class _SidebarRow extends StatelessWidget {
+  const _SidebarRow({
+    required this.label,
+    required this.value,
+    this.accent = false,
+  });
+
+  final String label;
+  final String value;
+  final bool accent;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        children: [
           Text(
-            message,
-            textAlign: TextAlign.center,
-            style: const TextStyle(fontSize: 14, color: PilemColors.textMuted),
+            label,
+            style: const TextStyle(fontSize: 12.5, color: PilemColors.textMuted),
           ),
-          const SizedBox(height: 16),
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: actions,
+          const Spacer(),
+          Text(
+            value,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w700,
+              color: accent ? PilemColors.accent : PilemColors.text,
+            ),
           ),
         ],
       ),
@@ -1311,326 +1273,177 @@ class _StreamsMessage extends StatelessWidget {
   }
 }
 
-/// Satu baris stream.
-class _StreamRow extends StatelessWidget {
-  const _StreamRow({
-    required this.release,
-    required this.selected,
-    required this.busy,
-    required this.onSelect,
-    required this.onPlay,
-    required this.onDownload,
+class _DetailChip extends StatelessWidget {
+  const _DetailChip({
+    required this.label,
+    this.textColor = PilemColors.text,
+    this.bgColor,
   });
 
-  final Release release;
-  final bool selected;
-  final bool busy;
-  final VoidCallback onSelect;
-  final VoidCallback onPlay;
-  final VoidCallback onDownload;
+  final String label;
+  final Color textColor;
+  final Color? bgColor;
 
   @override
   Widget build(BuildContext context) {
-    final compact = MediaQuery.sizeOf(context).width < 640;
-    return InkWell(
-      onTap: onSelect,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        decoration: BoxDecoration(
-          color: selected ? PilemColors.surfaceRaised : Colors.transparent,
-          border: Border(
-            left: BorderSide(
-              color: selected ? PilemColors.accent : Colors.transparent,
-              width: 3,
-            ),
-          ),
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+      decoration: BoxDecoration(
+        color: bgColor ?? Colors.white.withValues(alpha: 0.11),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w700,
+          color: textColor,
         ),
-        child: compact
-            ? Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      Container(
-                        height: 24,
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          color: PilemColors.surfaceRaised,
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(color: PilemColors.border),
-                        ),
-                        child: Text(
-                          release.quality.label,
-                          style: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: PilemColors.text,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          release.filename,
-                          style: const TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w600,
-                            color: PilemColors.text,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          [
-                            if (release.codec != null) release.codec!,
-                            formatFileSize(release.sizeBytes),
-                            if (release.isDash) 'DASH',
-                          ].join(' • '),
-                          style: const TextStyle(
-                            fontSize: 12,
-                            color: PilemColors.textMuted,
-                          ),
-                        ),
-                      ),
-                      PilemBounceTap(
-                        onTap: busy ? null : onPlay,
-                        child: ElevatedButton(
-                          onPressed: busy ? null : onPlay,
-                          style: ElevatedButton.styleFrom(
-                            minimumSize: const Size(0, 34),
-                            padding: const EdgeInsets.symmetric(horizontal: 12),
-                          ),
-                          child: const Text('Putar'),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      PilemBounceTap(
-                        onTap: busy ? null : onDownload,
-                        child: OutlinedButton(
-                          onPressed: busy ? null : onDownload,
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: const Size(0, 34),
-                            padding: const EdgeInsets.symmetric(horizontal: 12),
-                          ),
-                          child: const Text('Unduh'),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              )
-            : Row(
-                children: [
-                  Container(
-                    height: 24,
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: PilemColors.surfaceRaised,
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: PilemColors.border),
-                    ),
-                    child: Text(
-                      release.quality.label,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: PilemColors.text,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          release.filename,
-                          style: const TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: PilemColors.text,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          [
-                            if (release.codec != null) release.codec!,
-                            formatFileSize(release.sizeBytes),
-                            if (release.isDash) 'DASH',
-                          ].join(' • '),
-                          style: const TextStyle(
-                            fontSize: 12,
-                            color: PilemColors.textMuted,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  ElevatedButton(
-                    onPressed: busy ? null : onPlay,
-                    style: ElevatedButton.styleFrom(
-                      minimumSize: const Size(0, 32),
-                    ),
-                    child: const Text('Putar'),
-                  ),
-                  const SizedBox(width: 8),
-                  OutlinedButton(
-                    onPressed: busy ? null : onDownload,
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size(0, 32),
-                    ),
-                    child: const Text('Unduh'),
-                  ),
-                ],
-              ),
       ),
     );
   }
 }
 
-/// Skeleton saat detail dimuat.
-class _DetailLoading extends StatelessWidget {
-  const _DetailLoading();
+class _MobileActionCard extends StatelessWidget {
+  const _MobileActionCard({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.active = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback? onTap;
+  final bool active;
 
   @override
   Widget build(BuildContext context) {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+    final fg = active ? PilemColors.accent : PilemColors.textMuted;
+    return Material(
+      color: active ? PilemColors.accentSoft : PilemColors.surface,
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(14),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 4),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: active
+                  ? PilemColors.accent.withValues(alpha: 0.5)
+                  : PilemColors.border,
+            ),
+          ),
+          child: Column(
             children: [
-              Container(
-                width: 200,
-                height: 300,
-                decoration: BoxDecoration(
-                  color: PilemColors.surfaceRaised,
-                  borderRadius: BorderRadius.circular(PilemColors.radiusMd),
-                ),
-              ),
-              const SizedBox(width: 24),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Container(
-                      height: 32,
-                      width: 320,
-                      color: PilemColors.surfaceRaised,
-                    ),
-                    const SizedBox(height: 12),
-                    Container(
-                      height: 16,
-                      width: 200,
-                      color: PilemColors.surfaceRaised,
-                    ),
-                    const SizedBox(height: 16),
-                    Container(
-                      height: 16,
-                      width: double.infinity,
-                      color: PilemColors.surfaceRaised,
-                    ),
-                    const SizedBox(height: 8),
-                    Container(
-                      height: 16,
-                      width: double.infinity,
-                      color: PilemColors.surfaceRaised,
-                    ),
-                  ],
+              Icon(icon, size: 20, color: fg),
+              const SizedBox(height: 5),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  color: fg,
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 24),
-          const Text(
-            'Memuat detail…',
-            style: TextStyle(fontSize: 14, color: PilemColors.textMuted),
-          ),
-        ],
+        ),
       ),
     );
   }
 }
 
-/// Error saat detail gagal dimuat (fallback: data kartu tetap tampil).
-class _DetailError extends StatelessWidget {
-  const _DetailError({
-    required this.message,
-    required this.title,
-    required this.onRetry,
-    this.onBack,
+class _DesktopActionPill extends StatelessWidget {
+  const _DesktopActionPill({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.active = false,
   });
 
-  final String message;
-  final Title title;
-  final VoidCallback onRetry;
-  final VoidCallback? onBack;
+  final IconData icon;
+  final String label;
+  final VoidCallback? onTap;
+  final bool active;
 
   @override
   Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(
-              Icons.warning_amber_outlined,
-              size: 48,
-              color: PilemColors.danger,
+    final fg = active ? PilemColors.accent : PilemColors.text;
+    return Material(
+      color: active ? PilemColors.accentSoft : PilemColors.surface,
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(14),
+        child: Container(
+          height: 50,
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: active
+                  ? PilemColors.accent.withValues(alpha: 0.5)
+                  : PilemColors.border,
             ),
-            const SizedBox(height: 16),
-            const Text(
-              'Detail tidak bisa dimuat',
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w600,
-                color: PilemColors.text,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              message,
-              textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 14, color: PilemColors.textMuted),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              title.title,
-              style: const TextStyle(fontSize: 14, color: PilemColors.text),
-            ),
-            const SizedBox(height: 24),
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                ElevatedButton(
-                  onPressed: onRetry,
-                  child: const Text('Coba Lagi'),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 18, color: fg),
+              const SizedBox(width: 8),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  color: fg,
                 ),
-                if (onBack != null) ...[
-                  const SizedBox(width: 12),
-                  OutlinedButton(
-                    onPressed: onBack,
-                    child: const Text('Kembali'),
-                  ),
-                ],
-              ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DetailTabButton extends StatelessWidget {
+  const _DetailTabButton({
+    required this.label,
+    required this.active,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.only(bottom: 10),
+        decoration: BoxDecoration(
+          border: Border(
+            bottom: BorderSide(
+              color: active ? PilemColors.accent : Colors.transparent,
+              width: 2.5,
             ),
-          ],
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 14,
+            fontWeight: FontWeight.w700,
+            color: active ? PilemColors.text : PilemColors.textMuted,
+          ),
         ),
       ),
     );

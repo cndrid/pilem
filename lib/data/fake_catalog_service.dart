@@ -428,6 +428,9 @@ class FakeCatalogService implements CatalogService {
   }) async => track;
 
   @override
+  Future<List<Title>> refreshBrowse(BrowsePreset preset) => browse(preset);
+
+  @override
   Future<bool> hasOnlineSubtitleSearch() async => false;
 
   @override
