@@ -36,6 +36,7 @@ import 'fourkhdhub_client.dart';
 import 'moviebox_client.dart';
 import 'provider_helpers.dart';
 import 'pusatfilm_client.dart';
+import 'remote_config.dart';
 import 'samehadaku_client.dart';
 import 'subsource_client.dart';
 import 'tmdb_client.dart';
@@ -1853,7 +1854,18 @@ final realCatalogServiceProvider = Provider<RealCatalogService>((ref) {
     },
   );
 
+  // Konfigurasi jarak jauh: alamat provider terkini dari repo GitHub,
+  // supaya domain yang berganti tidak memaksa pengguna pasang ulang.
+  // Urutan prioritas alamat: konfigurasi jarak jauh, lalu pengaturan
+  // manual tersembunyi, lalu nilai bawaan aplikasi.
+  final remoteConfig = RemoteConfigService(
+    readSetting: settings.getString,
+    writeSetting: settings.setString,
+  );
+
   final fourkHub = FourKHdHubClient(
+    baseUrlProvider: () async =>
+        (await remoteConfig.load()).fourKHdHubBaseUrl,
     dio: Dio(
       BaseOptions(
         connectTimeout: const Duration(seconds: 5),
@@ -1866,13 +1878,17 @@ final realCatalogServiceProvider = Provider<RealCatalogService>((ref) {
 
   final pusatFilm = PusatFilmClient(
     dio: createPusatFilmDio(),
-    baseUrlProvider: () => settings.getString(pusatFilmBaseUrlSettingKey),
+    baseUrlProvider: () async =>
+        (await remoteConfig.load()).pusatFilmBaseUrl ??
+        await settings.getString(pusatFilmBaseUrlSettingKey),
   );
   ref.onDispose(pusatFilm.close);
 
   final samehadaku = SamehadakuClient(
     dio: createPusatFilmDio(),
-    baseUrlProvider: () => settings.getString(samehadakuBaseUrlSettingKey),
+    baseUrlProvider: () async =>
+        (await remoteConfig.load()).samehadakuBaseUrl ??
+        await settings.getString(samehadakuBaseUrlSettingKey),
   );
 
   final tmdb = TmdbClient(

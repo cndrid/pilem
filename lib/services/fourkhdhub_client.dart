@@ -71,7 +71,11 @@ class _Candidate {
 }
 
 class FourKHdHubClient {
-  FourKHdHubClient({Dio? dio, String? baseUrl})
+  FourKHdHubClient({
+    Dio? dio,
+    String? baseUrl,
+    Future<String?> Function()? baseUrlProvider,
+  })
     : _dio =
           dio ??
           Dio(
@@ -85,7 +89,8 @@ class FourKHdHubClient {
       _baseUrl =
           baseUrl ??
           Platform.environment['MOVIEBOX_FOURKHDHUB_URL'] ??
-          'https://4khdhub.one/' {
+          'https://4khdhub.one/',
+      _baseUrlProvider = baseUrlProvider { // ignore: prefer_initializing_formals
     final parsed = Uri.tryParse(_baseUrl);
     if (parsed == null ||
         parsed.scheme != 'https' ||
@@ -99,9 +104,26 @@ class FourKHdHubClient {
 
   final Dio _dio;
   final String _baseUrl;
+  final Future<String?> Function()? _baseUrlProvider;
 
   /// Base URL tanpa garis miring akhir (dipakai sebagai Referer putar).
   String get baseUrl => _baseUrl.replaceAll(RegExp(r'/+$'), '');
+
+  /// Alamat terkini: konfigurasi jarak jauh bila ada dan valid,
+  /// selain itu nilai bawaan. Domain provider sering berganti,
+  /// jadi alamat tidak boleh hanya tertanam di aplikasi.
+  Future<String> resolveBaseUrl() async {
+    try {
+      final remote = await _baseUrlProvider?.call();
+      final uri = remote == null ? null : Uri.tryParse(remote);
+      if (uri != null && uri.scheme == 'https' && uri.host.isNotEmpty) {
+        return remote!.replaceAll(RegExp(r'/+$'), '');
+      }
+    } catch (_) {
+      // Konfigurasi jarak jauh gagal: pakai nilai bawaan.
+    }
+    return baseUrl;
+  }
 
   String get browserUserAgent => fourKBrowserUserAgent;
 
@@ -182,11 +204,11 @@ class FourKHdHubClient {
 
   /// Health check: GET base URL harus 2xx.
   Future<void> healthCheck() async {
-    await _fetchText(_baseUrl);
+    await _fetchText(await resolveBaseUrl());
   }
 
-  Uri _providerUri(String id) {
-    final base = Uri.parse(_baseUrl);
+  Future<Uri> _providerUri(String id) async {
+    final base = Uri.parse(await resolveBaseUrl());
     final url = base.resolve(id.replaceAll(RegExp(r'^/+'), ''));
     if (url.host != base.host) {
       throw const ProviderException(
@@ -198,7 +220,7 @@ class FourKHdHubClient {
   }
 
   Future<String> _fetchCachedPage(String id) async {
-    final url = _providerUri(id);
+    final url = await _providerUri(id);
     final key = url.toString();
     final at = _cachedPageAt;
     if (_cachedPageKey == key &&
@@ -219,12 +241,13 @@ class FourKHdHubClient {
   /// Cari judul (GET `?s=`, tanpa paginasi).
   Future<List<Title>> search(String query) async {
     try {
-      final base = Uri.parse(_baseUrl);
+      final resolvedBase = await resolveBaseUrl();
+      final base = Uri.parse(resolvedBase);
       final url = base.replace(
         queryParameters: {'s': query},
       );
       final html = await _fetchText(url.toString());
-      return parseSearchHtml(_baseUrl, html);
+      return parseSearchHtml(resolvedBase, html);
     } catch (e) {
       throw _toProviderException(e);
     }
@@ -233,8 +256,9 @@ class FourKHdHubClient {
   /// Katalog beranda 4KHDHub (rilisan terbaru / unggulan).
   Future<List<Title>> browse() async {
     try {
-      final html = await _fetchText(_baseUrl);
-      final parsed = parseSearchHtml(_baseUrl, html);
+      final resolvedBase = await resolveBaseUrl();
+      final html = await _fetchText(resolvedBase);
+      final parsed = parseSearchHtml(resolvedBase, html);
       final seen = <String>{};
       final deduped = <Title>[];
       for (final item in parsed) {
@@ -312,7 +336,7 @@ class FourKHdHubClient {
       }
     }
 
-    final referer = baseUrl;
+    final referer = await resolveBaseUrl();
     final seen = <String>{};
     var spawned = 0;
     final fallbacks = <_Candidate>[];

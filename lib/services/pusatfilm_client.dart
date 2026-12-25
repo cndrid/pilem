@@ -28,7 +28,7 @@ import 'provider_helpers.dart';
 
 const String pusatFilmProviderKey = 'pusatfilm21';
 const String pusatFilmBaseUrlSettingKey = 'pusatfilm_base_url';
-const String defaultPusatFilmBaseUrl = 'https://new2.pusatfilm21info.com';
+const String defaultPusatFilmBaseUrl = 'https://new3.pusatfilm21info.com';
 const String defaultKotakAjaibBaseUrl = 'https://kotakajaib.me';
 const String pusatFilmBrowserUserAgent =
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
