@@ -66,6 +66,74 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   Future<List<ContinueWatchingEntry>>? _continueFuture;
   String _selectedCategory = 'Semua';
 
+  /// Cache daftar per kategori (kapsul di bawah hero) supaya berpindah
+  /// kategori tidak memuat ulang dari jaringan.
+  final Map<String, Future<List<Title>>> _categoryFutures = {};
+
+  /// Baris rekomendasi kurasi: label tampil, kata kunci "Lihat semua",
+  /// dan judul-judul yang dicari satu per satu ke katalog.
+  static const List<({String label, String keyword, List<String> titles})>
+  _curatedRows = [
+    (
+      label: 'Netflix Originals',
+      keyword: 'Netflix',
+      titles: [
+        'Wednesday',
+        'Stranger Things',
+        'Squid Game',
+        'Money Heist',
+        'The Witcher',
+        'Bridgerton',
+        'Extraction',
+        'Glass Onion',
+      ],
+    ),
+    (
+      label: 'Animation',
+      keyword: 'Animation',
+      titles: [
+        'Inside Out',
+        'Toy Story',
+        'Minions',
+        'Kung Fu Panda',
+        'Spider-Man Across the Spider-Verse',
+        'The Wild Robot',
+        'Moana',
+        'Despicable Me',
+      ],
+    ),
+    (
+      label: 'Marvel',
+      keyword: 'Marvel',
+      titles: [
+        'Avengers',
+        'Spider-Man',
+        'Iron Man',
+        'Thor',
+        'Black Panther',
+        'Doctor Strange',
+        'Guardians of the Galaxy',
+        'Deadpool',
+      ],
+    ),
+    (
+      label: 'Drama Korea',
+      keyword: 'Korean drama',
+      titles: [
+        'Squid Game',
+        'Crash Landing on You',
+        'Queen of Tears',
+        'My Demon',
+        'Vincenzo',
+        'Business Proposal',
+        'True Beauty',
+        'Goblin',
+      ],
+    ),
+  ];
+
+  final Map<String, Future<List<Title>>> _curatedFutures = {};
+
   void _ensureFutures(CatalogService catalog, String providerKey) {
     if (_lastCatalog == catalog &&
         _lastProviderKey == providerKey &&
@@ -74,17 +142,23 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     }
     _lastCatalog = catalog;
     _lastProviderKey = providerKey;
+    _categoryFutures.clear();
+    _curatedFutures.clear();
     _feedFuture = catalog.browse(BrowsePreset.trending);
-    _continueFuture =
-        ref.read(watchHistoryRepositoryProvider).listContinueWatching();
+    _continueFuture = ref
+        .read(watchHistoryRepositoryProvider)
+        .listContinueWatching();
   }
 
   Future<void> _handleRefresh() async {
     final catalog = ref.read(catalogServiceProvider);
     final freshFeed = catalog.refreshBrowse(BrowsePreset.trending);
-    final freshContinue =
-        ref.read(watchHistoryRepositoryProvider).listContinueWatching();
+    final freshContinue = ref
+        .read(watchHistoryRepositoryProvider)
+        .listContinueWatching();
     setState(() {
+      _categoryFutures.clear();
+      _curatedFutures.clear();
       _feedFuture = freshFeed;
       _continueFuture = freshContinue;
     });
@@ -93,7 +167,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       if (!mounted) return;
       ref
           .read(toastProvider.notifier)
-          .showInfo('Beranda diperbarui', 'Daftar film terbaru berhasil dimuat.');
+          .showInfo(
+            'Beranda diperbarui',
+            'Daftar film terbaru berhasil dimuat.',
+          );
     } catch (_) {
       if (!mounted) return;
       ref
@@ -123,8 +200,96 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   bool _isAnimeTitle(Title t) {
     if (t.provider == 'samehadaku') return true;
     return t.genres.any(
-      (g) => g.toLowerCase().contains('anime') || g.toLowerCase().contains('animasi'),
+      (g) =>
+          g.toLowerCase().contains('anime') ||
+          g.toLowerCase().contains('animasi'),
     );
+  }
+
+  List<Title> _dedupeTitles(Iterable<Title> titles, {int cap = 20}) {
+    final seen = <String>{};
+    final out = <Title>[];
+    for (final t in titles) {
+      if (!seen.add('${t.provider}|${t.subjectId}')) continue;
+      out.add(t);
+      if (out.length >= cap) break;
+    }
+    return out;
+  }
+
+  /// Daftar asli untuk kapsul kategori: gabungan judul dari feed tren dan
+  /// pencarian/jelajah katalog, bukan sekadar menyaring feed. Hasil
+  /// di-cache per kategori selama beranda hidup.
+  Future<List<Title>> _categoryFuture(
+    CatalogService catalog,
+    List<Title> feed,
+    String category,
+  ) {
+    return _categoryFutures.putIfAbsent(category, () async {
+      final fromFeed = _filterByCategory(feed, category);
+      try {
+        switch (category) {
+          case 'Film':
+            final latest = await catalog.browse(BrowsePreset.latestReleases);
+            return _dedupeTitles([
+              ...fromFeed,
+              ...latest.where((t) => t.mediaType == MediaType.movie),
+            ]);
+          case 'Serial':
+            final series = await catalog.browse(BrowsePreset.topRatedSeries);
+            return _dedupeTitles([
+              ...fromFeed,
+              ...series.where((t) => t.mediaType == MediaType.series),
+            ]);
+          case 'Anime':
+            final found = await catalog.searchTitles('anime');
+            return _dedupeTitles([...fromFeed, ...found.where(_isAnimeTitle)]);
+          case 'Indonesia':
+            final found = await catalog.searchTitles('Indonesia');
+            return _dedupeTitles([
+              ...fromFeed,
+              ...found.where(isIndonesianTitle),
+            ]);
+          default:
+            return _dedupeTitles(feed);
+        }
+      } catch (_) {
+        // Jaringan gagal: tampilkan yang sudah ada dari feed.
+        return _dedupeTitles(fromFeed);
+      }
+    });
+  }
+
+  /// Baris rekomendasi kurasi: cari tiap judul, ambil hasil pertama yang
+  /// judul ternormalisasinya mengandung judul kurasi. Kegagalan satu judul
+  /// tidak menggagalkan barisnya; baris kosong disembunyikan.
+  Future<List<Title>> _curatedFuture(
+    CatalogService catalog,
+    ({String label, String keyword, List<String> titles}) row,
+  ) {
+    return _curatedFutures.putIfAbsent(row.label, () async {
+      final results = await Future.wait(
+        row.titles.map((curated) async {
+          try {
+            final found = await catalog.searchTitles(curated);
+            final wanted = normalizeMatchTitle(curated);
+            for (final t in found) {
+              if (normalizeMatchTitle(t.title).contains(wanted)) return t;
+            }
+          } catch (_) {}
+          return null;
+        }),
+      );
+      return _dedupeTitles(results.whereType<Title>(), cap: 12);
+    });
+  }
+
+  void _openSearch(String keyword) {
+    if (widget.onSearchSubmitted != null) {
+      widget.onSearchSubmitted!(keyword);
+    } else if (widget.onOpenSearch != null) {
+      widget.onOpenSearch!();
+    }
   }
 
   @override
@@ -151,10 +316,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 snapshot.connectionState == ConnectionState.waiting &&
                 !snapshot.hasData;
             final feed = snapshot.data ?? const <Title>[];
-            final forYou = _filterByCategory(feed, _selectedCategory);
             final indonesian = feed.where(isIndonesianTitle).toList();
             final seriesAndAnime = feed
-                .where((t) => t.mediaType == MediaType.series || _isAnimeTitle(t))
+                .where(
+                  (t) => t.mediaType == MediaType.series || _isAnimeTitle(t),
+                )
                 .toList();
 
             return SingleChildScrollView(
@@ -213,6 +379,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     ranked: true,
                     padX: padX,
                     posterWidth: compact ? 114 : 138,
+                    onSeeAll: () => widget.onOpenBrowse(BrowsePreset.trending),
                     onOpenTitle: (t) => widget.onOpenTitle(t, Duration.zero),
                   ),
                   const SizedBox(height: 26),
@@ -231,16 +398,71 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     },
                   ),
                   const SizedBox(height: 26),
-                  _PosterHorizontalSection(
-                    title: _selectedCategory == 'Semua'
-                        ? 'Untuk Kamu'
-                        : 'Kategori $_selectedCategory',
-                    titles: forYou.take(14).toList(),
-                    loading: isLoading,
-                    padX: padX,
-                    posterWidth: posterW,
-                    onOpenTitle: (t) => widget.onOpenTitle(t, Duration.zero),
+                  FutureBuilder<List<Title>>(
+                    future: isLoading
+                        ? null
+                        : _categoryFuture(catalog, feed, _selectedCategory),
+                    builder: (context, catSnapshot) {
+                      final catLoading =
+                          isLoading ||
+                          (catSnapshot.connectionState ==
+                                  ConnectionState.waiting &&
+                              !catSnapshot.hasData);
+                      final catTitles =
+                          catSnapshot.data ??
+                          _filterByCategory(feed, _selectedCategory);
+                      return _PosterHorizontalSection(
+                        title: _selectedCategory == 'Semua'
+                            ? 'Untuk Kamu'
+                            : 'Kategori $_selectedCategory',
+                        titles: catTitles.take(14).toList(),
+                        loading: catLoading,
+                        padX: padX,
+                        posterWidth: posterW,
+                        onSeeAll: () {
+                          switch (_selectedCategory) {
+                            case 'Semua':
+                              widget.onOpenBrowse(BrowsePreset.trending);
+                            case 'Film':
+                              widget.onOpenBrowse(BrowsePreset.latestReleases);
+                            case 'Serial':
+                              widget.onOpenBrowse(BrowsePreset.topRatedSeries);
+                            case 'Anime':
+                              _openSearch('anime');
+                            case 'Indonesia':
+                              _openSearch('Indonesia');
+                          }
+                        },
+                        onOpenTitle: (t) =>
+                            widget.onOpenTitle(t, Duration.zero),
+                      );
+                    },
                   ),
+                  // Baris rekomendasi kurasi (dimuat setelah feed tampil).
+                  if (!isLoading)
+                    for (final row in _curatedRows)
+                      FutureBuilder<List<Title>>(
+                        future: _curatedFuture(catalog, row),
+                        builder: (context, rowSnapshot) {
+                          final rowTitles = rowSnapshot.data ?? const <Title>[];
+                          if (rowTitles.isEmpty) {
+                            return const SizedBox.shrink();
+                          }
+                          return Padding(
+                            padding: const EdgeInsets.only(top: 26),
+                            child: _PosterHorizontalSection(
+                              title: row.label,
+                              titles: rowTitles,
+                              loading: false,
+                              padX: padX,
+                              posterWidth: posterW,
+                              onSeeAll: () => _openSearch(row.keyword),
+                              onOpenTitle: (t) =>
+                                  widget.onOpenTitle(t, Duration.zero),
+                            ),
+                          );
+                        },
+                      ),
                   if (indonesian.isNotEmpty) ...[
                     const SizedBox(height: 26),
                     _PosterHorizontalSection(
@@ -249,8 +471,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       loading: false,
                       padX: padX,
                       posterWidth: posterW,
-                      onSeeAll: () =>
-                          setState(() => _selectedCategory = 'Indonesia'),
+                      onSeeAll: () => _openSearch('Indonesia'),
                       onOpenTitle: (t) => widget.onOpenTitle(t, Duration.zero),
                     ),
                   ],
@@ -263,7 +484,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       padX: padX,
                       posterWidth: posterW,
                       onSeeAll: () =>
-                          setState(() => _selectedCategory = 'Serial'),
+                          widget.onOpenBrowse(BrowsePreset.topRatedSeries),
                       onOpenTitle: (t) => widget.onOpenTitle(t, Duration.zero),
                     ),
                   ],
