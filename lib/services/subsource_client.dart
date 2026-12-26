@@ -2,9 +2,11 @@
 /// fallback subtitle publik bila subtitle MovieBox kosong atau belum ada
 /// Bahasa Indonesia.
 ///
-/// Membutuhkan API key opsional dari pengguna (disimpan di SettingsRepository
-/// dengan kunci `subsource_api_key` atau env `SUBSOURCE_API_KEY`). Tanpa kunci,
-/// seluruh panggilan langsung mengembalikan list kosong tanpa jaringan.
+/// Permintaan melewati perantara Cloudflare Worker milik Pilem
+/// (`pilem-subtitle.cancilripay.workers.dev`) yang menyimpan API key
+/// pemilik sebagai Secret, jadi pengguna tidak perlu mengisi kunci
+/// apa pun. Kunci pribadi di pengaturan tetap dihormati bila diisi,
+/// tetapi tidak lagi wajib.
 library;
 
 import 'dart:convert';
@@ -346,7 +348,7 @@ class SubSourceClient {
            dio ??
            Dio(
              BaseOptions(
-               baseUrl: 'https://api.subsource.net/api/v1',
+               baseUrl: 'https://pilem-subtitle.cancilripay.workers.dev',
                connectTimeout: const Duration(seconds: 5),
                receiveTimeout: const Duration(seconds: 15),
              ),
@@ -374,8 +376,12 @@ class SubSourceClient {
     return null;
   }
 
-  /// Apakah API key SubSource tersedia (dari pengaturan, env, atau build define).
-  Future<bool> hasApiKey() async => (await _resolveApiKey()) != null;
+  /// Pencarian subtitle online selalu aktif lewat perantara Pilem,
+  /// pengguna tidak perlu API key sendiri.
+  Future<bool> hasApiKey() async => true;
+
+  Map<String, String> _headers(String? key) =>
+      key == null ? const {} : {'X-API-Key': key};
 
   /// Cari subtitle SubSource untuk [title].
   ///
@@ -391,7 +397,6 @@ class SubSourceClient {
     int maxResults = 20,
   }) async {
     final key = await _resolveApiKey();
-    if (key == null) return const [];
 
     final effectiveSeason =
         extractSeasonFromTitle(title) ??
@@ -403,7 +408,7 @@ class SubSourceClient {
       final searchResp = await _dio.get<dynamic>(
         '/movies/search',
         queryParameters: {'searchType': 'text', 'q': query},
-        options: Options(headers: {'X-API-Key': key}),
+        options: Options(headers: _headers(key)),
       );
       final movieId = _pickBestMovieId(
         _extractList(searchResp.data),
@@ -524,14 +529,14 @@ class SubSourceClient {
   }
 
   Future<List<Map<String, dynamic>>> _fetchSubtitlesByLanguage({
-    required String key,
+    required String? key,
     required String movieId,
     required String language,
   }) async {
     final resp = await _dio.get<dynamic>(
       '/subtitles',
       queryParameters: {'movieId': movieId, 'language': language},
-      options: Options(headers: {'X-API-Key': key}),
+      options: Options(headers: _headers(key)),
     );
     return _extractList(resp.data);
   }
@@ -579,13 +584,12 @@ class SubSourceClient {
     }
 
     final key = await _resolveApiKey();
-    if (key == null) return track;
 
     try {
       final resp = await _dio.get<List<int>>(
         '/subtitles/$subtitleId/download',
         options: Options(
-          headers: {'X-API-Key': key},
+          headers: _headers(key),
           responseType: ResponseType.bytes,
         ),
       );
