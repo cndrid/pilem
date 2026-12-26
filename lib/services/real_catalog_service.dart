@@ -496,7 +496,7 @@ class RealCatalogService implements CatalogService {
   Future<List<Title>> searchTitles(String query, {int page = 1}) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty) return const [];
-    final cacheKey = 'v5|q=${Uri.encodeComponent(trimmed)}|p=$page';
+    final cacheKey = 'v6|q=${Uri.encodeComponent(trimmed)}|p=$page';
     final cachedRaw = await _readCache('search', cacheKey);
     if (cachedRaw != null) {
       final cached = _decodeList(cachedRaw, titleFromJson);
@@ -658,13 +658,15 @@ class RealCatalogService implements CatalogService {
       fallbackMb.add(mb);
     }
 
-    final merged = <Title>[
+    // Urutkan menurut relevansi terhadap kata pencarian supaya judul yang
+    // paling cocok selalu di atas, apa pun provider asalnya.
+    final merged = rankTitlesByRelevance(<Title>[
       ...pfPrimary,
       ...shEnriched,
       ...indoMbFallback,
       ...foreignKh,
       ...fallbackMb,
-    ];
+    ], trimmed);
 
     unawaited(
       _writeCache(

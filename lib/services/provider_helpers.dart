@@ -623,3 +623,181 @@ Release _pickLightest(List<Release> candidates) {
   }
   return best ?? candidates.first;
 }
+// ---------------------------------------------------------------------------
+// Peringkat relevansi hasil pencarian
+// ---------------------------------------------------------------------------
+
+const Map<String, String> _diacriticFold = {
+  'à': 'a',
+  'á': 'a',
+  'â': 'a',
+  'ã': 'a',
+  'ä': 'a',
+  'å': 'a',
+  'æ': 'ae',
+  'è': 'e',
+  'é': 'e',
+  'ê': 'e',
+  'ë': 'e',
+  'ì': 'i',
+  'í': 'i',
+  'î': 'i',
+  'ï': 'i',
+  'ò': 'o',
+  'ó': 'o',
+  'ô': 'o',
+  'õ': 'o',
+  'ö': 'o',
+  'ø': 'o',
+  'œ': 'oe',
+  'ù': 'u',
+  'ú': 'u',
+  'û': 'u',
+  'ü': 'u',
+  'ý': 'y',
+  'ÿ': 'y',
+  'ñ': 'n',
+  'ç': 'c',
+  'ß': 'ss',
+};
+
+/// Normalisasi teks pencarian: huruf kecil, lipat diakritik, buang tanda baca.
+String normalizeSearchText(String raw) {
+  final lower = raw.toLowerCase();
+  final buf = StringBuffer();
+  for (final ch in lower.split('')) {
+    buf.write(_diacriticFold[ch] ?? ch);
+  }
+  return buf
+      .toString()
+      .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+}
+
+/// Jarak Levenshtein dua kata (untuk toleransi salah ketik).
+int levenshteinDistance(String a, String b) {
+  if (a == b) return 0;
+  if (a.isEmpty) return b.length;
+  if (b.isEmpty) return a.length;
+  var prev = List<int>.generate(b.length + 1, (i) => i);
+  for (var i = 1; i <= a.length; i++) {
+    final cur = List<int>.filled(b.length + 1, 0)..[0] = i;
+    for (var j = 1; j <= b.length; j++) {
+      final cost = a[i - 1] == b[j - 1] ? 0 : 1;
+      var best = prev[j] + 1;
+      if (cur[j - 1] + 1 < best) best = cur[j - 1] + 1;
+      if (prev[j - 1] + cost < best) best = prev[j - 1] + cost;
+      cur[j] = best;
+    }
+    prev = cur;
+  }
+  return prev[b.length];
+}
+
+bool _isTypoMatch(String queryWord, String titleWord) {
+  final len = queryWord.length;
+  if (len < 5) return false;
+  final maxDist = len >= 9 ? 2 : 1;
+  if ((queryWord.length - titleWord.length).abs() > maxDist) return false;
+  return levenshteinDistance(queryWord, titleWord) <= maxDist;
+}
+
+/// Urutkan [titles] menurut relevansi terhadap [query].
+///
+/// Skor tertinggi: judul persis sama, lalu judul diawali query, lalu semua
+/// kata query ada di judul, lalu kecocokan awalan kata, lalu tumpang tindih
+/// sebagian. Token tahun (19xx/20xx) di query menaikkan judul dengan tahun
+/// rilis sama dan tidak ikut pencocokan kata. Salah ketik ringan ditoleransi
+/// (Levenshtein <=1 untuk kata >=5 huruf, <=2 untuk >=9 huruf) dengan skor
+/// lebih rendah. Seri dipecahkan rating IMDb lalu tahun rilis terbaru.
+/// Urutan asli dipertahankan untuk skor yang benar-benar sama (stabil).
+List<Title> rankTitlesByRelevance(List<Title> titles, String query) {
+  final normalizedQuery = normalizeSearchText(query);
+  if (normalizedQuery.isEmpty || titles.length < 2) {
+    return List<Title>.of(titles);
+  }
+  final queryWordsAll = normalizedQuery.split(' ');
+  int? queryYear;
+  final queryWords = <String>[];
+  for (final w in queryWordsAll) {
+    final year = int.tryParse(w);
+    if (year != null && year >= 1900 && year <= 2099 && queryYear == null) {
+      queryYear = year;
+    } else {
+      queryWords.add(w);
+    }
+  }
+  final queryPhrase = queryWords.join(' ');
+
+  double scoreOf(Title t) {
+    final titleNorm = normalizeSearchText(t.title);
+    final originalNorm = t.originalTitle == null
+        ? ''
+        : normalizeSearchText(t.originalTitle!);
+    final candidates = [titleNorm, if (originalNorm.isNotEmpty) originalNorm];
+    var best = 0.0;
+    for (final cand in candidates) {
+      var score = 0.0;
+      if (queryPhrase.isNotEmpty) {
+        if (cand == queryPhrase) {
+          score += 1000;
+        } else if (cand.startsWith('$queryPhrase ')) {
+          score += 700;
+        } else if (cand.contains(queryPhrase)) {
+          score += 550;
+        }
+      }
+      final titleWords = cand.split(' ').where((w) => w.isNotEmpty).toList();
+      var exactWords = 0;
+      var prefixWords = 0;
+      var typoWords = 0;
+      for (final qw in queryWords) {
+        if (titleWords.contains(qw)) {
+          exactWords++;
+        } else if (titleWords.any((tw) => tw.startsWith(qw))) {
+          prefixWords++;
+        } else if (titleWords.any((tw) => _isTypoMatch(qw, tw))) {
+          typoWords++;
+        }
+      }
+      if (queryWords.isNotEmpty) {
+        if (exactWords == queryWords.length) {
+          score += 400;
+        }
+        score += exactWords * 60;
+        score += prefixWords * 35;
+        score += typoWords * 20;
+        // Judul pendek yang padat kata query lebih relevan daripada judul
+        // panjang yang hanya menyinggung query.
+        if (titleWords.isNotEmpty) {
+          score += (exactWords + prefixWords) / titleWords.length * 25;
+        }
+      }
+      if (score > best) best = score;
+    }
+    if (queryYear != null && t.releaseYear == queryYear) {
+      best += 300;
+    }
+    return best;
+  }
+
+  final scored = <({Title title, double score, int index})>[
+    for (var i = 0; i < titles.length; i++)
+      (title: titles[i], score: scoreOf(titles[i]), index: i),
+  ];
+  scored.sort((a, b) {
+    final byScore = b.score.compareTo(a.score);
+    if (byScore != 0) return byScore;
+    final byRating = (b.title.imdbRating ?? 0).compareTo(
+      a.title.imdbRating ?? 0,
+    );
+    if (byRating != 0) return byRating;
+    final byYear = (b.title.releaseYear ?? 0).compareTo(
+      a.title.releaseYear ?? 0,
+    );
+    if (byYear != 0) return byYear;
+    return a.index.compareTo(b.index);
+  });
+  return scored.map((e) => e.title).toList();
+}
