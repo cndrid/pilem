@@ -1310,15 +1310,17 @@ void main() {
       final service = serviceWith(movieBox: mb, fourkHub: kh);
       final results = await service.searchTitles('film');
       // 1 Indo (MovieBox) + 2 Luar (4KHDHub, didedup terhadap MovieBox) + 1 fallback MovieBox.
+      // Urutan akhir menurut relevansi terhadap query 'film': judul yang
+      // mengandung kata 'film' paling atas, sisanya urutan gabungan provider.
       expect(results.length, 4);
-      expect(results[0].title, 'Agak Laen');
+      expect(results[0].title, 'Rare Foreign Film');
       expect(results[0].provider, 'moviebox');
-      expect(results[1].title, 'Inception');
-      expect(results[1].provider, '4khdhub');
-      expect(results[2].title, 'Breaking Bad');
+      expect(results[1].title, 'Agak Laen');
+      expect(results[1].provider, 'moviebox');
+      expect(results[2].title, 'Inception');
       expect(results[2].provider, '4khdhub');
-      expect(results[3].title, 'Rare Foreign Film');
-      expect(results[3].provider, 'moviebox');
+      expect(results[3].title, 'Breaking Bad');
+      expect(results[3].provider, '4khdhub');
     });
 
     test('kedua provider gagal → ProviderException ramah', () async {
@@ -1481,7 +1483,7 @@ void main() {
       expect(utf8.decode(plainOut!.bytes), srtText);
     });
 
-    test('SubSourceClient tanpa API key tidak memanggil jaringan', () async {
+    test('SubSourceClient tanpa API key tetap mencari lewat perantara Pilem', () async {
       var calls = 0;
       final client = SubSourceClient(
         dio: _mockDio((options) {
@@ -1492,7 +1494,8 @@ void main() {
       );
       final results = await client.searchSubtitles(title: 'Inception');
       expect(results, isEmpty);
-      expect(calls, 0);
+      expect(calls, greaterThan(0));
+      expect(await client.hasApiKey(), isTrue);
     });
 
     test('SubSourceClient + RealCatalogService fallback unduh & ekstrak .zip', () async {
