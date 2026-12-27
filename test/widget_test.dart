@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pilem/app_shell.dart';
+import 'package:pilem/widgets/pilem_splash_video.dart';
 import 'package:pilem/data/app_database.dart';
 import 'package:pilem/data/repositories.dart';
 import 'package:pilem/design/pilem_theme.dart';
@@ -14,7 +15,6 @@ import 'package:pilem/screens/home_screen.dart';
 import 'package:pilem/screens/library_screen.dart';
 import 'package:pilem/screens/search_screen.dart';
 import 'package:pilem/screens/settings_screen.dart';
-import 'package:pilem/widgets/pilem_glass.dart';
 import 'package:pilem/widgets/pilem_motion.dart';
 import 'package:pilem/widgets/poster_card.dart';
 import 'package:sqlite3/open.dart';
@@ -332,12 +332,11 @@ void main() {
           ),
         ),
       );
-      await tester.pump(const Duration(milliseconds: 200));
-      expect(find.byType(PilemSplashOverlay), findsOneWidget);
-
-      await tester.pump(const Duration(milliseconds: 2300));
-      await tester.pumpAndSettle();
-      expect(find.byType(PilemSplashOverlay), findsNothing);
+      // Di tes pemutar nyata tidak tersedia: pengaman galat/timeout
+      // membawa splash selesai ke Beranda (tidak pernah macet).
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pump();
+      expect(find.byType(PilemSplashVideoOverlay), findsNothing);
       expect(find.byType(HomeScreen), findsOneWidget);
     },
   );
