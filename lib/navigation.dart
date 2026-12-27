@@ -17,18 +17,35 @@ class DetailSelection {
   const DetailSelection({
     required this.title,
     this.resumePosition = Duration.zero,
+    this.resumeSeason,
+    this.resumeEpisode,
   });
 
   final Title title;
   final Duration resumePosition;
+
+  /// Season/episode terakhir ditonton (serial saja), supaya detail
+  /// membuka episode yang sama — bukan selalu episode pertama.
+  final int? resumeSeason;
+  final int? resumeEpisode;
 }
 
 class DetailSelectionNotifier extends Notifier<DetailSelection?> {
   @override
   DetailSelection? build() => null;
 
-  void open(Title title, Duration resumePosition) {
-    state = DetailSelection(title: title, resumePosition: resumePosition);
+  void open(
+    Title title,
+    Duration resumePosition, {
+    int? resumeSeason,
+    int? resumeEpisode,
+  }) {
+    state = DetailSelection(
+      title: title,
+      resumePosition: resumePosition,
+      resumeSeason: resumeSeason,
+      resumeEpisode: resumeEpisode,
+    );
   }
 
   void clear() => state = null;

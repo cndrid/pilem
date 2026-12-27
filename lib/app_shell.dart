@@ -335,10 +335,22 @@ class _AppShellState extends ConsumerState<AppShell> {
   }
 
   /// Buka detail satu judul (dari kartu, deck, riwayat, atau favorit).
-  void _openTitle(Title title, Duration resumePosition) {
+  void _openTitle(
+    Title title,
+    Duration resumePosition, {
+    int? resumeSeason,
+    int? resumeEpisode,
+  }) {
     _detailOpenedFromSearch = ref.read(searchOpenProvider);
     ref.read(searchOpenProvider.notifier).set(false);
-    ref.read(detailSelectionProvider.notifier).open(title, resumePosition);
+    ref
+        .read(detailSelectionProvider.notifier)
+        .open(
+          title,
+          resumePosition,
+          resumeSeason: resumeSeason,
+          resumeEpisode: resumeEpisode,
+        );
   }
 
   void _closeDetail() {
@@ -552,6 +564,8 @@ class _AppShellState extends ConsumerState<AppShell> {
         releaseYear: entry.releaseYear,
       ),
       Duration(seconds: entry.progressSeconds),
+      resumeSeason: entry.seasonNumber > 0 ? entry.seasonNumber : null,
+      resumeEpisode: entry.episodeNumber > 0 ? entry.episodeNumber : null,
     );
   }
 
@@ -597,6 +611,8 @@ class _AppShellState extends ConsumerState<AppShell> {
         ),
         title: detail.title,
         resumePosition: detail.resumePosition,
+        resumeSeason: detail.resumeSeason,
+        resumeEpisode: detail.resumeEpisode,
         onPlay: (source) => unawaited(_handlePlay(source)),
         onDownload: (release) =>
             unawaited(_handleDownload(detail.title, release)),
