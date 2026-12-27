@@ -1,0 +1,233 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pilem/models/catalog.dart';
+import 'package:pilem/services/hls_referer_proxy.dart';
+import 'package:pilem/services/provider_helpers.dart';
+
+void main() {
+  group('rewriteHlsPlaylist', () {
+    String proxify(Uri uri) => 'http://127.0.0.1:9/hls/1${uri.path}';
+
+    test('master: varian, audio, subtitle, iframe ditulis ulang', () {
+      const master = '#EXTM3U\n'
+          '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",'
+          'LANGUAGE="en",URI="/range/audio-en.css"\n'
+          '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="Indonesia",'
+          'URI="subs/id.m3u8"\n'
+          '#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=50000,URI="iframes.m3u8"\n'
+          '#EXT-X-STREAM-INF:BANDWIDTH=1400000,RESOLUTION=1280x538\n'
+          '/range/variant720.html\n'
+          '#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1910x804\n'
+          'https://cdn2.example.com/range/variant1080.html\n';
+      final out = rewriteHlsPlaylist(
+        master,
+        Uri.parse('https://motoko.vip/range/master.css'),
+        proxify,
+      );
+      expect(out, contains('URI="http://127.0.0.1:9/hls/1/range/audio-en.css"'));
+      expect(out, contains('URI="http://127.0.0.1:9/hls/1/range/subs/id.m3u8"'));
+      expect(out, contains('URI="http://127.0.0.1:9/hls/1/range/iframes.m3u8"'));
+      expect(out, contains('\nhttp://127.0.0.1:9/hls/1/range/variant720.html\n'));
+      expect(
+        out,
+        contains('\nhttp://127.0.0.1:9/hls/1/range/variant1080.html\n'),
+      );
+      expect(out, isNot(contains('motoko.vip')));
+      expect(out, isNot(contains('cdn2.example.com')));
+    });
+
+    test('varian: segmen relatif/absolut, KEY, MAP; data: dibiarkan', () {
+      const variant = '#EXTM3U\n'
+          '#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x1234\n'
+          '#EXT-X-MAP:URI="init.mp4"\n'
+          '#EXTINF:4.0,\n'
+          'seg1.jpg\n'
+          '#EXTINF:4.0,\n'
+          '/range/seg2.js\n'
+          '#EXTINF:4.0,\n'
+          'data:text/plain;base64,AAAA\n'
+          '#EXT-X-ENDLIST\n';
+      final out = rewriteHlsPlaylist(
+        variant,
+        Uri.parse('https://motoko.vip/range/variant.html'),
+        proxify,
+      );
+      expect(out, contains('URI="http://127.0.0.1:9/hls/1/range/key.bin"'));
+      expect(out, contains('URI="http://127.0.0.1:9/hls/1/range/init.mp4"'));
+      expect(out, contains('\nhttp://127.0.0.1:9/hls/1/range/seg1.jpg\n'));
+      expect(out, contains('\nhttp://127.0.0.1:9/hls/1/range/seg2.js\n'));
+      expect(out, contains('data:text/plain;base64,AAAA'));
+    });
+  });
+
+  group('HlsRefererProxy (upstream mock)', () {
+    late HttpServer upstream;
+    late HlsRefererProxy proxy;
+    final seenReferers = <String?>[];
+    final seenRanges = <String?>[];
+
+    setUp(() async {
+      seenReferers.clear();
+      seenRanges.clear();
+      upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      upstream.listen((req) async {
+        seenReferers.add(req.headers.value('referer'));
+        seenRanges.add(req.headers.value('range'));
+        final res = req.response;
+        // Tiru CDN HDPlay4u: tanpa Referer situs -> 302 ke google.com.
+        if (req.headers.value('referer') != 'https://hdplay4u.net/') {
+          res.statusCode = HttpStatus.found;
+          res.headers.set('location', 'https://www.google.com/');
+          await res.close();
+          return;
+        }
+        switch (req.uri.path) {
+          case '/range/master.css':
+            res.write('#EXTM3U\n'
+                '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",'
+                'URI="/range/audio.css"\n'
+                '#EXT-X-STREAM-INF:BANDWIDTH=1400000\n'
+                '/range/variant.html\n');
+          case '/range/variant.html':
+          case '/range/audio.css':
+            res.write('#EXTM3U\n#EXTINF:4.0,\n/range/seg1.jpg\n'
+                '#EXT-X-ENDLIST\n');
+          case '/range/seg1.jpg':
+            final bytes = List<int>.generate(1000, (i) => i % 251);
+            final range = req.headers.value('range');
+            if (range == 'bytes=100-199') {
+              res.statusCode = HttpStatus.partialContent;
+              res.headers.set('content-range', 'bytes 100-199/1000');
+              res.add(bytes.sublist(100, 200));
+            } else {
+              res.add(bytes);
+            }
+          default:
+            res.statusCode = HttpStatus.notFound;
+        }
+        await res.close();
+      });
+      proxy = HlsRefererProxy();
+    });
+
+    tearDown(() async {
+      await proxy.close();
+      await upstream.close(force: true);
+    });
+
+    Future<String> fetchText(String url) async {
+      final client = HttpClient();
+      try {
+        final req = await client.getUrl(Uri.parse(url));
+        final res = await req.close();
+        expect(res.statusCode, 200);
+        return await res.transform(utf8.decoder).join();
+      } finally {
+        client.close(force: true);
+      }
+    }
+
+    test('master -> varian -> segmen tanpa Referer dari klien', () async {
+      final masterUrl = await proxy.register(
+        'http://127.0.0.1:${upstream.port}/range/master.css',
+        headers: const {
+          'Referer': 'https://hdplay4u.net/',
+          'User-Agent': 'Mozilla/5.0',
+        },
+      );
+      expect(masterUrl, startsWith('http://127.0.0.1:'));
+      expect(masterUrl, contains('/hls/'));
+
+      final master = await fetchText(masterUrl);
+      expect(master, isNot(contains('/range/variant.html\n')));
+      final variantUrl = master
+          .split('\n')
+          .firstWhere((l) => l.startsWith('http://127.0.0.1:'));
+      final audioUrl = RegExp(r'URI="([^"]+)"').firstMatch(master)!.group(1)!;
+
+      final variant = await fetchText(variantUrl);
+      final segmentUrl = variant
+          .split('\n')
+          .firstWhere((l) => l.startsWith('http://127.0.0.1:'));
+      await fetchText(audioUrl);
+
+      final client = HttpClient();
+      try {
+        final req = await client.getUrl(Uri.parse(segmentUrl));
+        final res = await req.close();
+        expect(res.statusCode, 200);
+        expect(res.headers.contentType?.mimeType, 'video/mp2t');
+        final bytes = await res.fold<List<int>>([], (a, b) => a..addAll(b));
+        expect(bytes.length, 1000);
+
+        // Range diteruskan ke upstream.
+        final rangeReq = await client.getUrl(Uri.parse(segmentUrl));
+        rangeReq.headers.set('range', 'bytes=100-199');
+        final rangeRes = await rangeReq.close();
+        expect(rangeRes.statusCode, HttpStatus.partialContent);
+        expect(
+          rangeRes.headers.value('content-range'),
+          'bytes 100-199/1000',
+        );
+        final rangeBytes = await rangeRes.fold<List<int>>(
+          [],
+          (a, b) => a..addAll(b),
+        );
+        expect(rangeBytes.length, 100);
+      } finally {
+        client.close(force: true);
+      }
+
+      // Semua permintaan upstream membawa Referer wajib.
+      expect(seenReferers, isNotEmpty);
+      expect(seenReferers.every((r) => r == 'https://hdplay4u.net/'), isTrue);
+      expect(seenRanges, contains('bytes=100-199'));
+    });
+
+    test('sesi tidak dikenal -> 404', () async {
+      final url = await proxy.register(
+        'http://127.0.0.1:${upstream.port}/range/master.css',
+        headers: const {'Referer': 'https://hdplay4u.net/'},
+      );
+      final bogus = url.replaceFirst(RegExp(r'/hls/\d+/'), '/hls/999/');
+      final client = HttpClient();
+      try {
+        final res = await (await client.getUrl(Uri.parse(bogus))).close();
+        expect(res.statusCode, HttpStatus.notFound);
+        await res.drain<void>();
+      } finally {
+        client.close(force: true);
+      }
+    });
+  });
+
+  group('kualitas default HDPlay4u', () {
+    test('pickPreferredRelease memilih 720p, bukan 1080p', () {
+      const releases = [
+        Release(
+          provider: 'hdplay4u',
+          filename: 'Film 1080p',
+          quality: ReleaseQuality.p1080,
+        ),
+        Release(
+          provider: 'hdplay4u',
+          filename: 'Film 720p',
+          quality: ReleaseQuality.p720,
+        ),
+        Release(
+          provider: 'hdplay4u',
+          filename: 'Film 480p',
+          quality: ReleaseQuality.p480,
+        ),
+      ];
+      expect(pickPreferredRelease(releases)?.quality, ReleaseQuality.p720);
+      // Tanpa 720p, fallback 1080p.
+      expect(
+        pickPreferredRelease([releases.first, releases.last])?.quality,
+        ReleaseQuality.p1080,
+      );
+    });
+  });
+}

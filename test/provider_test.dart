@@ -759,13 +759,14 @@ void main() {
           sizeBytes: 1 * 1024 * 1024 * 1024,
         ),
       ];
+      // Default HDPlay4u 720p agar stream cepat mulai; 1080p manual.
       expect(
         pickPreferredRelease(khReleases)?.filename,
-        'Film 1080p Ringan',
+        'Film 720p',
       );
       expect(
-        pickPreferredRelease([khReleases.first, khReleases.last])?.quality,
-        ReleaseQuality.p720,
+        pickPreferredRelease([khReleases.first, khReleases[1]])?.quality,
+        ReleaseQuality.p1080,
       );
 
       final sortedSubs = sortSubtitlesPreferIndonesian(const [
