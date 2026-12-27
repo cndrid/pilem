@@ -144,7 +144,7 @@ void main() {
       expect(rows.length, 8);
       expect(rows[0].providerKey, 'pusatfilm21');
       expect(rows[0].enabled, isTrue);
-      expect(rows[1].providerKey, '4khdhub');
+      expect(rows[1].providerKey, 'hdplay4u');
       expect(rows[1].enabled, isTrue);
       expect(rows[2].providerKey, 'samehadaku');
       expect(rows[2].enabled, isTrue);
@@ -294,7 +294,7 @@ void main() {
       );
       await Future<void>.delayed(const Duration(milliseconds: 2));
       await repo.toggleFavorite(
-        provider: '4khdhub',
+        provider: 'hdplay4u',
         subjectId: 's1',
         title: 'Serial Satu',
         mediaType: MediaType.series,
@@ -506,7 +506,7 @@ void main() {
         final versionRows = await migrated
             .customSelect('PRAGMA user_version')
             .get();
-        expect(versionRows.single.read<int>('user_version'), 5);
+        expect(versionRows.single.read<int>('user_version'), 6);
 
         final providerRows = await (migrated.select(
           migrated.providers,
@@ -523,7 +523,7 @@ void main() {
           (r) => r.providerKey == 'moviebox',
         );
         final fourK = providerRows.firstWhere(
-          (r) => r.providerKey == '4khdhub',
+          (r) => r.providerKey == 'hdplay4u',
         );
         expect(pusatFilm.enabled, isTrue);
         expect(pusatFilm.sortOrder, 0);
@@ -565,7 +565,7 @@ void main() {
         final versionRows = await migrated
             .customSelect('PRAGMA user_version')
             .get();
-        expect(versionRows.single.read<int>('user_version'), 5);
+        expect(versionRows.single.read<int>('user_version'), 6);
 
         final providerRows = await migrated.select(migrated.providers).get();
         final pf = providerRows.firstWhere((r) => r.providerKey == 'pusatfilm21');
@@ -600,7 +600,7 @@ void main() {
         final versionRows = await migrated
             .customSelect('PRAGMA user_version')
             .get();
-        expect(versionRows.single.read<int>('user_version'), 5);
+        expect(versionRows.single.read<int>('user_version'), 6);
 
         final providerRows = await migrated.select(migrated.providers).get();
         final sh = providerRows.firstWhere((r) => r.providerKey == 'samehadaku');

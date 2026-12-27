@@ -1,4 +1,4 @@
-// Tes unit provider nyata Pilem M0 (MovieBox + 4KHDHub + TMDB +
+// Tes unit provider nyata Pilem M0 (MovieBox + HDPlay4u + TMDB +
 // RealCatalogService).
 //
 // Semua HTTP dipalsukan lewat interceptor dio kustom — tes TIDAK
@@ -15,7 +15,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pilem/data/app_database.dart';
 import 'package:pilem/data/repositories.dart';
 import 'package:pilem/models/catalog.dart';
-import 'package:pilem/services/fourkhdhub_client.dart';
+import 'package:pilem/services/hdplay4u_client.dart';
 import 'package:pilem/services/hydrax_stream_proxy.dart';
 import 'package:pilem/services/moviebox_client.dart';
 import 'package:pilem/services/moviebox_signing.dart';
@@ -98,51 +98,12 @@ String _jwt({int exp = 1893456000, String uid = '123'}) {
   return 'eyJhbGciOiJIUzI1NiJ9.$payload.signature';
 }
 
-const String _fourkSearchHtml = '''
-<html><body>
-<a class="movie-card" href="/movie/inception-2010"><img src="https://img.example.com/inception.jpg"><span class="movie-card-title">Inception</span><span class="movie-card-meta">2010 • Movie</span></a>
-<a class="movie-card" href="/series/breaking-bad-series-2008"><img src="https://img.example.com/bb.jpg"><span class="movie-card-title">Breaking Bad</span><span class="movie-card-meta">2008 • S5</span></a>
-</body></html>
-''';
-
-const String _fourkDetailsHtml = '''
-<html><head>
-<meta property="og:title" content="Inception (2010)">
-<meta property="og:image" content="https://img.example.com/poster.jpg">
-<meta name="description" content="A thief steals secrets.">
-</head><body>
-<h1>Inception (2010)</h1>
-<div class="content-section"><p class="mt-4">A thief who steals secrets.</p></div>
-<span class="movie-tagline">Your mind is the scene of the crime.</span>
-<span class="imdb-score">8.8</span>
-<div class="metadata-item"><span class="metadata-label">Release:</span><span class="metadata-value">2010-07-16</span></div>
-<div class="metadata-item"><span class="metadata-label">Director:</span><span class="metadata-value">Christopher Nolan</span></div>
-<div class="badge-outline"><a href="#">Action</a><a href="#">Sci-Fi</a><a href="#">Comedy</a></div>
-</body></html>
-''';
-
-const String _fourkReleasesHtml = '''
-<html><body>
-<div class="download-item">
-  <span class="file-title">Inception.2010.1080p.BluRay.x265.Hindi.English</span>
-  <span class="badge-size">2.4 GB</span>
-  <a href="https://hubcloud.example/drive/abc">HubCloud</a>
-  <a href="https://cdn.example.com/inception.mkv">Direct</a>
-</div>
-<div class="download-item">
-  <span class="file-title">Inception.2010.720p.WEB-DL.x264</span>
-  <span class="badge-size">1.1 GB</span>
-  <a href="https://cdn.example.com/inception720.mkv">Direct</a>
-</div>
-</body></html>
-''';
-
-const String _fourkEpisodesHtml = '''
-<html><body><div id="episodes">
-<div class="episode-download-item"><span class="episode-file-title">Show.S01E01.1080p.WEB.x264</span><span class="badge-size">800 MB</span><a href="https://cdn.example.com/s01e01.mkv">Direct</a></div>
-<div class="episode-download-item"><span class="episode-file-title">Show.S01E02.1080p.WEB.x264</span><span class="badge-size">800 MB</span><a href="https://cdn.example.com/s01e02.mkv">Direct</a></div>
-</div></body></html>
-''';
+const String _hdPlay4uSearchJson =
+    '{"items":[{"imdb":"tt1375666","title":"Inception","year":"2010",'
+    '"media_type":"movie","poster":"https://img.example.com/inception.jpg",'
+    '"quality":"1080p"},{"imdb":"tt0903747","title":"Breaking Bad",'
+    '"year":"2008","media_type":"series",'
+    '"poster":"https://img.example.com/bb.jpg","quality":"1080p"}]}';
 
 /// Route MovieBox palsu: login + cari + detail + play-info + resource.
 Map<String, Object?> _movieBoxRoute(RequestOptions options) {
@@ -636,441 +597,6 @@ void main() {
     });
   });
 
-  group('FourKHdHubClient (mock HTTP + parse statis)', () {
-    test('normalisasi respons cari: kartu, tipe, tahun, poster', () {
-      final results = FourKHdHubClient.parseSearchHtml(
-        'https://4khdhub.one/',
-        _fourkSearchHtml,
-      );
-      expect(results.length, 2);
-      expect(results[0].title, 'Inception');
-      expect(results[0].subjectId, '/movie/inception-2010');
-      expect(results[0].mediaType, MediaType.movie);
-      expect(results[0].releaseYear, 2010);
-      expect(results[0].posterUrl, 'https://img.example.com/inception.jpg');
-      expect(results[1].mediaType, MediaType.series);
-      expect(results[1].seasonCount, 5);
-    });
-
-    test('parseSearchHtml: dukung data-src lazy-load dan URL poster relatif',
-        () {
-      const html = '''
-      <html><body>
-      <a class="movie-card" href="/movie/garuda-2025">
-        <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-src="/wp-content/uploads/garuda.jpg">
-        <span class="movie-card-title">Garuda</span>
-        <span class="movie-card-meta">2025 • Movie</span>
-      </a>
-      </body></html>
-      ''';
-      final results = FourKHdHubClient.parseSearchHtml(
-        'https://4khdhub.one/',
-        html,
-      );
-      expect(results.length, 1);
-      expect(
-        results.first.posterUrl,
-        'https://4khdhub.one/wp-content/uploads/garuda.jpg',
-      );
-    });
-
-    test('cari lewat client (mock HTML)', () async {
-      final dio = _mockDio((options) {
-        expect(options.uri.queryParameters['s'], 'inception');
-        return {'data': _fourkSearchHtml};
-      });
-      final client = FourKHdHubClient(dio: dio);
-      final results = await client.search('inception');
-      expect(results.length, 2);
-    });
-
-    test('detail dari HTML: judul, tahun, sinopsis, genre, rating', () {
-      final details = FourKHdHubClient.parseDetailsHtml(
-        '/movie/inception-2010',
-        _fourkDetailsHtml,
-      );
-      expect(details.title.title, 'Inception');
-      expect(details.title.releaseYear, 2010);
-      expect(details.title.overview, 'A thief who steals secrets.');
-      expect(details.title.imdbRating, 8.8);
-      expect(details.title.posterUrl, 'https://img.example.com/poster.jpg');
-      expect(details.title.genres, ['Action', 'Sci-Fi', 'Comedy']);
-      expect(details.audioTracks, isEmpty);
-    });
-
-    test('parsing kualitas/codec/ukuran dari nama file', () {
-      expect(
-        FourKHdHubClient.detectQuality(
-          'Inception (2010) 4K UHD BluRay REMUX',
-        ),
-        '2160p',
-      );
-      expect(
-        FourKHdHubClient.detectQuality('Show.S01E01.FHD.1080p.mkv'),
-        '1080p',
-      );
-      expect(FourKHdHubClient.detectQuality('Film.720p.HD.x264'), '720p');
-      expect(FourKHdHubClient.detectQuality('Old.Show.480p.SD'), '480p');
-      expect(
-        FourKHdHubClient.detectQuality('Unknown.Release.Title'),
-        isNull,
-      );
-      expect(
-        FourKHdHubClient.detectCodec('Movie.2160p.HDR.x265'),
-        'H.265',
-      );
-      expect(FourKHdHubClient.detectCodec('Movie.AV1.WEB-DL'), 'AV1');
-      expect(FourKHdHubClient.detectCodec('Movie.REMUX.2160p'), 'REMUX');
-      expect(
-        FourKHdHubClient.detectLanguage(
-          'Film.1080p.Hindi.English.x264',
-        ),
-        'Hindi, English',
-      );
-      expect(
-        FourKHdHubClient.detectLanguage('Film.Dual.Audio.720p'),
-        'Dual Audio',
-      );
-      expect(parseSizeBytes('1.2 GB'), (1.2 * 1073741824).toInt());
-      expect(parseSizeBytes('850 MB'), 850 * 1048576);
-      expect(parseSizeBytes('800 KB'), 800 * 1024);
-      expect(parseSizeBytes('2.4 GB'), (2.4 * 1073741824).toInt());
-      expect(FourKHdHubClient.parseSeasonEpisode('Show.S01E02.1080p'), (1, 2));
-      expect(
-        FourKHdHubClient.parseSeasonEpisode('Movie.2021.1080p'),
-        isNull,
-      );
-    });
-
-    test('rilis film dari HTML: urut resolusi, ukuran badge, mirror', () {
-      final releases = FourKHdHubClient.parseReleasesHtml(
-        _fourkReleasesHtml,
-        0,
-        0,
-      );
-      expect(releases.length, 2);
-      expect(releases.first.quality, ReleaseQuality.p1080);
-      expect(releases.first.codec, 'H.265');
-      expect(releases.first.sizeBytes, (2.4 * 1073741824).toInt());
-      expect(releases.first.mirrors.length, 2);
-      expect(releases.first.mirrors.first.isDirect, isFalse); // hubcloud
-      expect(releases.last.mirrors.first.isDirect, isTrue);
-      expect(releases.last.quality, ReleaseQuality.p720);
-    });
-
-    test('rilis serial disaring per season/episode', () {
-      final ep1 = FourKHdHubClient.parseReleasesHtml(
-        _fourkEpisodesHtml,
-        1,
-        1,
-      );
-      expect(ep1.length, 1);
-      expect(ep1.first.episodeNumber, 1);
-      final ep2 = FourKHdHubClient.parseReleasesHtml(
-        _fourkEpisodesHtml,
-        1,
-        2,
-      );
-      expect(ep2.length, 1);
-      expect(ep2.first.episodeNumber, 2);
-      final details = FourKHdHubClient.parseDetailsHtml(
-        '/series/show-series-2020',
-        '<html><body><h1>Show (2020)</h1>$_fourkEpisodesHtml</body></html>',
-      );
-      expect(details.seasons.length, 1);
-      expect(details.seasons.first.episodes.length, 2);
-    });
-
-    test('skor kandidat: Putar vs Unduh berbeda', () {
-      expect(
-        FourKHdHubClient.scoreCandidate(
-          'https://pixel.hubcloud.ist/?id=123',
-          'Download [Server : 10Gbps]',
-        ),
-        0,
-      );
-      expect(
-        FourKHdHubClient.scoreCandidate(
-          'https://worker.sub.workers.dev/file.mkv',
-          'Cloudflare',
-        ),
-        4,
-      );
-      expect(
-        FourKHdHubClient.scoreCandidate(
-          'https://worker.sub.workers.dev/file.mkv',
-          'Cloudflare',
-          forDownload: true,
-        ),
-        0,
-      );
-      expect(
-        FourKHdHubClient.scoreCandidate(
-          'https://storage.googleapis.com/bucket/file.mkv',
-          'Storage',
-        ),
-        1,
-      );
-      expect(
-        FourKHdHubClient.scoreCandidate(
-          'https://pixeldrain.com/api/file/abc?download',
-          'PixelDrain',
-        ),
-        2,
-      );
-      expect(
-        FourKHdHubClient.scoreCandidate(
-          'https://unknown-mirror.org/file.mkv',
-          'Unknown',
-        ),
-        4,
-      );
-    });
-
-    test('validasi URL putar: tolak loopback/privat/zip/login', () {
-      expect(
-        FourKHdHubClient.validatePlaybackUrl(
-          'https://cdn.example.com/0:/Game of Thrones/Game.of.Thrones.S01E01.[1080p].mkv',
-        ),
-        startsWith('https://cdn.example.com/0:/Game%20of%20Thrones/'),
-      );
-      expect(
-        FourKHdHubClient.validatePlaybackUrl('http://insecure.com/f.mkv'),
-        isNull,
-      );
-      expect(
-        FourKHdHubClient.validatePlaybackUrl('https://localhost/f.mkv'),
-        isNull,
-      );
-      expect(
-        FourKHdHubClient.validatePlaybackUrl('https://127.0.0.1/f.mkv'),
-        isNull,
-      );
-      expect(
-        FourKHdHubClient.validatePlaybackUrl('https://192.168.1.100/f.mkv'),
-        isNull,
-      );
-      expect(
-        FourKHdHubClient.validatePlaybackUrl(
-          'https://example.com/archive.zip',
-        ),
-        isNull,
-      );
-      expect(
-        FourKHdHubClient.validatePlaybackUrl(
-          'https://example.com/login.php',
-        ),
-        isNull,
-      );
-    });
-
-    test('decode GreenMotors: base64→base64→ROT13→base64→JSON→base64', () {
-      const payload =
-          'Y214WE0xWjNZbXRhVUdwMmIxQldObFo2ZFRCeFZVOXRRbmxxYVV0UU9XRndla2w1YjNveGFYRlVPV3h3YkRWM2IxVkpka3RRT1dKdk1qRjViMVJUYUUxVVNXeExVRGgyV1ZCWGFWWjNZblpNU0hWR1dsUkJWa2RIVFZweVIzbHBUVk54V0c1NlYxVkNSMU51UkcxSmFreHRRVVZ4ZVdOV1JtRlBlRzlKU1RKTWJVRkNjbnBCYUVwaGVYbHZlWGswU25vMWVISktXbTFIZDFaMmMwUTlQUT09';
-      expect(
-        FourKHdHubClient.decodeGreenMotorsPayload(payload),
-        'https://hubcloud.ist/drive/sssrvrzv1fwrssv',
-      );
-      const snippet =
-          '''<script>function s(e,t,i){}s('o','TEST_PAYLOAD_ABC123',180000);</script>''';
-      expect(
-        FourKHdHubClient.extractGreenMotorsPayload(snippet),
-        'TEST_PAYLOAD_ABC123',
-      );
-    });
-
-    test('subtitle 4KHDHub selalu kosong (tidak ada logika di target)', () async {
-      final client = FourKHdHubClient(
-        dio: _mockDio((_) => {'data': _fourkDetailsHtml}),
-      );
-      expect(await client.subtitles('/movie/x', 'r1'), isEmpty);
-    });
-
-    test('resolveRelease: mirror langsung + preflight 206 → dipakai', () async {
-      final dio = _mockDio((options) {
-        return {
-          'status': 206,
-          'data': <int>[0, 1, 2, 3],
-          'headers': {
-            'content-type': ['video/mp4'],
-          },
-        };
-      });
-      final client = FourKHdHubClient(dio: dio);
-      final release = Release(
-        provider: '4khdhub',
-        filename: 'Inception.2010.1080p.BluRay.x265',
-        quality: ReleaseQuality.p1080,
-        codec: 'H.265',
-        mirrors: const [
-          Mirror(
-            label: 'Direct',
-            resolverUrl: 'https://cdn.example.com/inception.mkv',
-            isDirect: true,
-          ),
-        ],
-      );
-      final resolved = await client.resolveRelease(release);
-      expect(resolved.url, 'https://cdn.example.com/inception.mkv');
-      expect(resolved.headers['Referer'], 'https://4khdhub.one');
-      expect(
-        resolved.headers['User-Agent'],
-        fourKBrowserUserAgent,
-      );
-    });
-
-    test('resolveRelease: HubCloud → kandidat PixelDrain → preflight', () async {
-      final dio = _mockDio((options) {
-        final url = options.uri.toString();
-        if (url.startsWith('https://hubcloud.example/drive/')) {
-          return {
-            'data':
-                '<html><body><a id="download" href="https://resolver.example/dl">Download</a></body></html>',
-          };
-        }
-        if (url.startsWith('https://resolver.example/dl')) {
-          return {
-            'data':
-                '<html><body><a href="https://pixel.hubcloud.example/file.mkv">10Gbps Server</a>'
-                '<a href="https://pixeldrain.com/u/abc123">PixelDrain</a></body></html>',
-          };
-        }
-        return {
-          'status': 206,
-          'data': <int>[0, 1, 2, 3],
-          'headers': {
-            'content-type': ['video/mp4'],
-          },
-        };
-      });
-      final client = FourKHdHubClient(dio: dio);
-      final release = Release(
-        provider: '4khdhub',
-        filename: 'Inception.2010.1080p.BluRay.x265',
-        quality: ReleaseQuality.p1080,
-        mirrors: const [
-          Mirror(
-            label: 'HubCloud',
-            resolverUrl: 'https://hubcloud.example/drive/abc',
-            isDirect: false,
-          ),
-        ],
-      );
-      final resolved = await client.resolveRelease(release);
-      expect(
-        resolved.url,
-        'https://pixel.hubcloud.example/file.mkv',
-      );
-    });
-
-    test('resolveRelease: preflight HTML "token expired" → error ramah', () async {
-      final dio = _mockDio((options) {
-        return {
-          'status': 200,
-          'data': utf8.encode('Token expired, generate link again'),
-          'headers': {
-            'content-type': ['text/html'],
-          },
-        };
-      });
-      final client = FourKHdHubClient(dio: dio);
-      final release = Release(
-        provider: '4khdhub',
-        filename: 'Inception.2010.1080p',
-        quality: ReleaseQuality.p1080,
-        mirrors: const [
-          Mirror(
-            label: 'Direct',
-            resolverUrl: 'https://cdn.example.com/inception.mkv',
-            isDirect: true,
-          ),
-        ],
-      );
-      await expectLater(
-        client.resolveRelease(release),
-        throwsA(isA<ProviderException>()),
-      );
-    });
-
-    test(
-      'resolveRelease: race paralel mirror cepat menang + cache 5 menit',
-      () async {
-        var preflightFastCalls = 0;
-        final dio = Dio();
-        dio.interceptors.add(
-          InterceptorsWrapper(
-            onRequest: (options, handler) async {
-              final url = options.uri.toString();
-              if (url == 'https://slow.example/video.mkv') {
-                await Future<void>.delayed(const Duration(milliseconds: 600));
-                return handler.resolve(
-                  Response(
-                    requestOptions: options,
-                    statusCode: 206,
-                    data: <int>[0, 1, 2],
-                    headers: Headers.fromMap({
-                      'content-type': ['video/x-matroska'],
-                    }),
-                  ),
-                );
-              }
-              if (url == 'https://cdn.r2.dev/video.mkv') {
-                preflightFastCalls++;
-                return handler.resolve(
-                  Response(
-                    requestOptions: options,
-                    statusCode: 206,
-                    data: <int>[0, 1, 2],
-                    headers: Headers.fromMap({
-                      'content-type': ['video/x-matroska'],
-                    }),
-                  ),
-                );
-              }
-              return handler.reject(
-                DioException(requestOptions: options),
-              );
-            },
-          ),
-        );
-        final client = FourKHdHubClient(dio: dio);
-        const release = Release(
-          provider: '4khdhub',
-          filename: 'Fast.Movie.2025.1080p',
-          quality: ReleaseQuality.p1080,
-          mirrors: [
-            Mirror(
-              label: 'Slow Mirror',
-              resolverUrl: 'https://slow.example/video.mkv',
-              isDirect: true,
-            ),
-            Mirror(
-              label: 'PixelDrain',
-              resolverUrl: 'https://cdn.r2.dev/video.mkv',
-              isDirect: true,
-            ),
-          ],
-        );
-
-        final sw = Stopwatch()..start();
-        final resolved = await client.resolveRelease(release);
-        sw.stop();
-        expect(resolved.url, 'https://cdn.r2.dev/video.mkv');
-        expect(sw.elapsedMilliseconds, lessThan(450));
-        expect(preflightFastCalls, 1);
-
-        // Panggilan kedua memakai cache 5 menit (tidak menyentuh jaringan lagi).
-        final cached = await client.resolveRelease(release);
-        expect(cached.url, 'https://cdn.r2.dev/video.mkv');
-        expect(preflightFastCalls, 1);
-
-        // Setelah cache dibersihkan, panggilan berikutnya menguji ulang mirror.
-        client.clearResolveCache();
-        await client.resolveRelease(release);
-        expect(preflightFastCalls, 2);
-      },
-    );
-  });
 
   group('TmdbClient', () {
     test('tanpa kunci: enrichment dilewati diam-diam, tanpa error', () async {
@@ -1106,7 +632,7 @@ void main() {
       final tmdb = TmdbClient(apiKeyProvider: () async => '   ');
       const details = TitleDetails(
         title: Title(
-          provider: '4khdhub',
+          provider: 'hdplay4u',
           subjectId: '/movie/x',
           mediaType: MediaType.movie,
           title: 'Dune',
@@ -1130,28 +656,28 @@ void main() {
 
     RealCatalogService serviceWith({
       required MovieBoxClient movieBox,
-      required FourKHdHubClient fourkHub,
+      required HdPlay4uClient hdPlay4u,
     }) {
       return RealCatalogService(
         movieBox: movieBox,
-        fourkHub: fourkHub,
+        hdPlay4u: hdPlay4u,
         tmdb: TmdbClient(apiKeyProvider: () async => null),
         cache: CacheRepository(db),
         db: db,
       );
     }
 
-    test('failover: MovieBox gagal → hasil 4KHDHub tetap dipakai', () async {
+    test('failover: MovieBox gagal → hasil HDPlay4u tetap dipakai', () async {
       final failingMb = MovieBoxClient(
         dio: _mockDio((options) => throw _connectionError(options)),
       );
-      final kh = FourKHdHubClient(
-        dio: _mockDio((options) => {'data': _fourkSearchHtml}),
+      final kh = HdPlay4uClient(
+        dio: _mockDio((options) => {'data': _hdPlay4uSearchJson}),
       );
-      final service = serviceWith(movieBox: failingMb, fourkHub: kh);
+      final service = serviceWith(movieBox: failingMb, hdPlay4u: kh);
       final results = await service.searchTitles('inception');
       expect(results.length, 2);
-      expect(results.every((t) => t.provider == '4khdhub'), isTrue);
+      expect(results.every((t) => t.provider == 'hdplay4u'), isTrue);
       // Kegagalan dicatat di providers.last_error.
       final rows = await db.select(db.providers).get();
       final mbRow = rows.firstWhere((r) => r.providerKey == 'moviebox');
@@ -1209,25 +735,25 @@ void main() {
 
       final khReleases = [
         const Release(
-          provider: '4khdhub',
+          provider: 'hdplay4u',
           filename: 'Film 4K Remux',
           quality: ReleaseQuality.fourK,
           sizeBytes: 20 * 1024 * 1024 * 1024,
         ),
         const Release(
-          provider: '4khdhub',
+          provider: 'hdplay4u',
           filename: 'Film 1080p Berat',
           quality: ReleaseQuality.p1080,
           sizeBytes: 8 * 1024 * 1024 * 1024,
         ),
         const Release(
-          provider: '4khdhub',
+          provider: 'hdplay4u',
           filename: 'Film 1080p Ringan',
           quality: ReleaseQuality.p1080,
           sizeBytes: 2 * 1024 * 1024 * 1024,
         ),
         const Release(
-          provider: '4khdhub',
+          provider: 'hdplay4u',
           filename: 'Film 720p',
           quality: ReleaseQuality.p720,
           sizeBytes: 1 * 1024 * 1024 * 1024,
@@ -1250,7 +776,7 @@ void main() {
       expect(sortedSubs.map((s) => s.language).toList(), ['id', 'en', 'es']);
     });
 
-    test('pencarian terpadu: film Indonesia dari MovieBox, film luar dari 4KHDHub, fallback MovieBox', () async {
+    test('pencarian terpadu: film Indonesia dari MovieBox, film luar dari HDPlay4u, fallback MovieBox', () async {
       final mb = MovieBoxClient(
         dio: _mockDio((options) {
           if (options.uri.path.contains('visitor-login')) {
@@ -1304,12 +830,12 @@ void main() {
           return _movieBoxRoute(options);
         }),
       );
-      final kh = FourKHdHubClient(
-        dio: _mockDio((options) => {'data': _fourkSearchHtml}),
+      final kh = HdPlay4uClient(
+        dio: _mockDio((options) => {'data': _hdPlay4uSearchJson}),
       );
-      final service = serviceWith(movieBox: mb, fourkHub: kh);
+      final service = serviceWith(movieBox: mb, hdPlay4u: kh);
       final results = await service.searchTitles('film');
-      // 1 Indo (MovieBox) + 2 Luar (4KHDHub, didedup terhadap MovieBox) + 1 fallback MovieBox.
+      // 1 Indo (MovieBox) + 2 Luar (HDPlay4u, didedup terhadap MovieBox) + 1 fallback MovieBox.
       // Urutan akhir menurut relevansi terhadap query 'film': judul yang
       // mengandung kata 'film' paling atas, sisanya urutan gabungan provider.
       expect(results.length, 4);
@@ -1318,21 +844,21 @@ void main() {
       expect(results[1].title, 'Agak Laen');
       expect(results[1].provider, 'moviebox');
       expect(results[2].title, 'Inception');
-      expect(results[2].provider, '4khdhub');
+      expect(results[2].provider, 'hdplay4u');
       expect(results[3].title, 'Breaking Bad');
-      expect(results[3].provider, '4khdhub');
+      expect(results[3].provider, 'hdplay4u');
     });
 
     test('kedua provider gagal → ProviderException ramah', () async {
       final failingMb = MovieBoxClient(
         dio: _mockDio((options) => throw _connectionError(options)),
       );
-      final failingKh = FourKHdHubClient(
+      final failingKh = HdPlay4uClient(
         dio: _mockDio((options) => throw _connectionError(options)),
       );
       final service = serviceWith(
         movieBox: failingMb,
-        fourkHub: failingKh,
+        hdPlay4u: failingKh,
       );
       await expectLater(
         service.searchTitles('inception'),
@@ -1349,10 +875,10 @@ void main() {
           return _movieBoxRoute(options);
         }),
       );
-      final kh = FourKHdHubClient(
-        dio: _mockDio((options) => {'data': _fourkSearchHtml}),
+      final kh = HdPlay4uClient(
+        dio: _mockDio((options) => {'data': _hdPlay4uSearchJson}),
       );
-      final service = serviceWith(movieBox: mb, fourkHub: kh);
+      final service = serviceWith(movieBox: mb, hdPlay4u: kh);
 
       final first = await service.getStreams('moviebox', '123');
       expect(first.length, 6);
@@ -1368,7 +894,7 @@ void main() {
       expect(requests, greaterThan(afterFirst)); // Lewati cache.
     });
 
-    test('browse terpadu: gabungkan film Indonesia MovieBox + rilisan luar 4KHDHub',
+    test('browse terpadu: gabungkan film Indonesia MovieBox + rilisan luar HDPlay4u',
         () async {
       final mb = MovieBoxClient(
         dio: _mockDio((options) {
@@ -1406,30 +932,30 @@ void main() {
           throw _connectionError(options);
         }),
       );
-      final kh = FourKHdHubClient(
-        dio: _mockDio((options) => {'data': _fourkSearchHtml}),
+      final kh = HdPlay4uClient(
+        dio: _mockDio((options) => {'data': _hdPlay4uSearchJson}),
       );
-      final service = serviceWith(movieBox: mb, fourkHub: kh);
+      final service = serviceWith(movieBox: mb, hdPlay4u: kh);
       final trending = await service.browse(BrowsePreset.trending);
-      // Pengabdi Setan 2 (MovieBox Indo) + Inception & Breaking Bad (4KHDHub).
+      // Pengabdi Setan 2 (MovieBox Indo) + Inception & Breaking Bad (HDPlay4u).
       expect(trending.length, 3);
       expect(trending.any((t) => t.title == 'Pengabdi Setan 2' && t.provider == 'moviebox'), isTrue);
-      expect(trending.any((t) => t.title == 'Inception' && t.provider == '4khdhub'), isTrue);
-      expect(trending.any((t) => t.title == 'Breaking Bad' && t.provider == '4khdhub'), isTrue);
+      expect(trending.any((t) => t.title == 'Inception' && t.provider == 'hdplay4u'), isTrue);
+      expect(trending.any((t) => t.title == 'Breaking Bad' && t.provider == 'hdplay4u'), isTrue);
       final seriesOnly = await service.browse(BrowsePreset.topRatedSeries);
       expect(seriesOnly.length, 1);
       expect(seriesOnly.first.mediaType, MediaType.series);
     });
 
-    test('getSubtitles 4KHDHub mengambil subtitle Indonesia dari MovieBox (gagal tetap aman)',
+    test('getSubtitles HDPlay4u mengambil subtitle Indonesia dari MovieBox (gagal tetap aman)',
         () async {
       final mb = MovieBoxClient(dio: _mockDio(_movieBoxRoute));
-      final kh = FourKHdHubClient(
-        dio: _mockDio((options) => {'data': _fourkSearchHtml}),
+      final kh = HdPlay4uClient(
+        dio: _mockDio((options) => {'data': _hdPlay4uSearchJson}),
       );
-      final service = serviceWith(movieBox: mb, fourkHub: kh);
+      final service = serviceWith(movieBox: mb, hdPlay4u: kh);
       final subs = await service.getSubtitles(
-        '4khdhub',
+        'hdplay4u',
         '/movie/inception-2010',
         '',
         title: 'Inception',
@@ -1441,9 +967,9 @@ void main() {
       final failingMb = MovieBoxClient(
         dio: _mockDio((options) => throw _connectionError(options)),
       );
-      final fallbackService = serviceWith(movieBox: failingMb, fourkHub: kh);
+      final fallbackService = serviceWith(movieBox: failingMb, hdPlay4u: kh);
       final emptySubs = await fallbackService.getSubtitles(
-        '4khdhub',
+        'hdplay4u',
         '/movie/other-2024',
         '',
         title: 'Other',
@@ -1579,12 +1105,12 @@ void main() {
       final failingMb = MovieBoxClient(
         dio: _mockDio((options) => throw _connectionError(options)),
       );
-      final kh = FourKHdHubClient(
-        dio: _mockDio((options) => {'data': _fourkSearchHtml}),
+      final kh = HdPlay4uClient(
+        dio: _mockDio((options) => {'data': _hdPlay4uSearchJson}),
       );
       final service = RealCatalogService(
         movieBox: failingMb,
-        fourkHub: kh,
+        hdPlay4u: kh,
         tmdb: TmdbClient(apiKeyProvider: () async => null),
         subSource: subSource,
         cache: CacheRepository(db),
@@ -1592,7 +1118,7 @@ void main() {
       );
 
       final subs = await service.getSubtitles(
-        '4khdhub',
+        'hdplay4u',
         '/movie/rare-2024',
         '',
         title: 'Rare Film',
@@ -1683,8 +1209,8 @@ void main() {
       addTearDown(db.close);
       final service = RealCatalogService(
         movieBox: MovieBoxClient(dio: _mockDio(_movieBoxRoute)),
-        fourkHub: FourKHdHubClient(
-          dio: _mockDio((options) => {'data': _fourkSearchHtml}),
+        hdPlay4u: HdPlay4uClient(
+          dio: _mockDio((options) => {'data': _hdPlay4uSearchJson}),
         ),
         tmdb: TmdbClient(apiKeyProvider: () async => null),
         subSource: subSource,
@@ -2301,14 +1827,14 @@ document.getElementById('robotlink').innerHTML = "//streamtape.net/get_video" + 
           return _movieBoxRoute(options);
         }),
       );
-      final kh = FourKHdHubClient(
-        dio: _mockDio((options) => {'data': _fourkSearchHtml}),
+      final kh = HdPlay4uClient(
+        dio: _mockDio((options) => {'data': _hdPlay4uSearchJson}),
       );
       final pf = PusatFilmClient(dio: pfDio);
 
       final service = RealCatalogService(
         movieBox: mb,
-        fourkHub: kh,
+        hdPlay4u: kh,
         pusatFilm: pf,
         tmdb: TmdbClient(apiKeyProvider: () async => null),
         cache: CacheRepository(db),
@@ -2317,7 +1843,7 @@ document.getElementById('robotlink').innerHTML = "//streamtape.net/get_video" + 
 
       final searchResults = await service.searchTitles('agak');
       // Agak Laen dari PusatFilm21 (ganti MovieBox), Siksa Kubur fallback MovieBox Indo,
-      // Inception + Breaking Bad dari 4KHDHub.
+      // Inception + Breaking Bad dari HDPlay4u.
       final agak = searchResults.firstWhere((t) => t.title == 'Agak Laen');
       expect(agak.provider, 'pusatfilm21');
       expect(
@@ -2325,7 +1851,7 @@ document.getElementById('robotlink').innerHTML = "//streamtape.net/get_video" + 
         isTrue,
       );
       expect(
-        searchResults.any((t) => t.title == 'Inception' && t.provider == '4khdhub'),
+        searchResults.any((t) => t.title == 'Inception' && t.provider == 'hdplay4u'),
         isTrue,
       );
 
@@ -2339,7 +1865,7 @@ document.getElementById('robotlink').innerHTML = "//streamtape.net/get_video" + 
         isFalse,
       );
       expect(
-        browseResults.any((t) => t.title == 'Inception' && t.provider == '4khdhub'),
+        browseResults.any((t) => t.title == 'Inception' && t.provider == 'hdplay4u'),
         isTrue,
       );
 
@@ -2806,7 +2332,7 @@ var VIDEO_CONFIG = [[&quot;https://rr3---sn-demo.googlevideo.com/videoplayback?e
       );
     });
 
-    test('RealCatalogService merutekan anime ke Samehadaku (tanpa duplikat 4KHDHub)', () async {
+    test('RealCatalogService merutekan anime ke Samehadaku (tanpa duplikat HDPlay4u)', () async {
       final db = await _openTestDb();
       addTearDown(db.close);
 
@@ -2837,8 +2363,8 @@ var VIDEO_CONFIG = [[&quot;https://rr3---sn-demo.googlevideo.com/videoplayback?e
           return _movieBoxRoute(options);
         }),
       );
-      final kh = FourKHdHubClient(
-        dio: _mockDio((options) => {'data': _fourkSearchHtml}),
+      final kh = HdPlay4uClient(
+        dio: _mockDio((options) => {'data': _hdPlay4uSearchJson}),
       );
       final pf = PusatFilmClient(
         dio: _mockDio((options) {
@@ -2866,7 +2392,7 @@ var VIDEO_CONFIG = [[&quot;https://rr3---sn-demo.googlevideo.com/videoplayback?e
 
       final service = RealCatalogService(
         movieBox: mb,
-        fourkHub: kh,
+        hdPlay4u: kh,
         pusatFilm: pf,
         samehadaku: sh,
         tmdb: TmdbClient(apiKeyProvider: () async => null),
@@ -2878,9 +2404,9 @@ var VIDEO_CONFIG = [[&quot;https://rr3---sn-demo.googlevideo.com/videoplayback?e
       final bc = results.where((t) => t.title == 'Black Clover 2nd Season').toList();
       expect(bc.length, 1);
       expect(bc.first.provider, 'samehadaku');
-      // Film luar non-anime (Inception) tetap memakai 4KHDHub.
+      // Film luar non-anime (Inception) tetap memakai HDPlay4u.
       expect(
-        results.any((t) => t.title == 'Inception' && t.provider == '4khdhub'),
+        results.any((t) => t.title == 'Inception' && t.provider == 'hdplay4u'),
         isTrue,
       );
 
@@ -2908,10 +2434,10 @@ var VIDEO_CONFIG = [[&quot;https://rr3---sn-demo.googlevideo.com/videoplayback?e
           return {'data': _pfDedupHtml};
         }),
       );
-      final kh = FourKHdHubClient(
+      final kh = HdPlay4uClient(
         dio: _mockDio((options) {
           khBrowseCalls++;
-          return {'data': _fourkSearchHtml};
+          return {'data': _hdPlay4uSearchJson};
         }),
       );
       final mb = MovieBoxClient(
@@ -2925,7 +2451,7 @@ var VIDEO_CONFIG = [[&quot;https://rr3---sn-demo.googlevideo.com/videoplayback?e
 
       final service = RealCatalogService(
         movieBox: mb,
-        fourkHub: kh,
+        hdPlay4u: kh,
         pusatFilm: pf,
         tmdb: TmdbClient(apiKeyProvider: () async => null),
         cache: CacheRepository(db),
@@ -2945,8 +2471,8 @@ var VIDEO_CONFIG = [[&quot;https://rr3---sn-demo.googlevideo.com/videoplayback?e
     });
 
     test('listingTimeout membatasi keterlambatan provider lambat tanpa memblokir hasil cepat', () async {
-      final fastKh = FourKHdHubClient(
-        dio: _mockDio((options) => {'data': _fourkSearchHtml}),
+      final fastKh = HdPlay4uClient(
+        dio: _mockDio((options) => {'data': _hdPlay4uSearchJson}),
       );
       final slowMbDio = Dio();
       slowMbDio.interceptors.add(
@@ -2966,7 +2492,7 @@ var VIDEO_CONFIG = [[&quot;https://rr3---sn-demo.googlevideo.com/videoplayback?e
 
       final service = RealCatalogService(
         movieBox: mb,
-        fourkHub: fastKh,
+        hdPlay4u: fastKh,
         tmdb: TmdbClient(apiKeyProvider: () async => null),
         cache: CacheRepository(db),
         db: db,

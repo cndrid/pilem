@@ -3,7 +3,7 @@
 ///
 /// Semua tes memakai [FakeCatalogService] + [FakePlaybackService] + DB
 /// in-memory + server HTTP lokal untuk unduhan. TIDAK ada jaringan nyata:
-/// tidak ada panggilan ke MovieBox/4KHDHub/TMDB/GitHub.
+/// tidak ada panggilan ke MovieBox/HDPlay4u/TMDB/GitHub.
 library;
 
 import 'dart:ffi' hide Size;

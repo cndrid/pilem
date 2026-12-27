@@ -121,7 +121,7 @@ void main() {
       expect(find.text('Dune: Part Two'), findsWidgets);
       // Zero provider di permukaan: nama sumber tidak pernah tampil.
       expect(find.text('MovieBox'), findsNothing);
-      expect(find.text('4KHDHub'), findsNothing);
+      expect(find.text('HDPlay4u'), findsNothing);
       expect(find.text('PusatFilm21'), findsNothing);
       expect(find.text('Samehadaku'), findsNothing);
     });
@@ -401,7 +401,7 @@ void main() {
       expect(find.textContaining('Episode 2'), findsWidgets);
     });
 
-    testWidgets('Putar instan: MovieBox default ke 480p dan 4KHDHub otomatis muat subtitle Indo', (
+    testWidgets('Putar instan: MovieBox default ke 480p dan HDPlay4u otomatis muat subtitle Indo', (
       tester,
     ) async {
       tester.view.physicalSize = const Size(1280, 800);
@@ -445,10 +445,10 @@ void main() {
       expect(playedSource!.url, 'https://cdn.local/480.mp4');
       expect(playedSource!.selectedSubtitle?.language, 'id');
 
-      // Uji 4KHDHub: walau resourceId null, tetap otomatis muat subtitle Indo.
+      // Uji HDPlay4u: walau resourceId null, tetap otomatis muat subtitle Indo.
       playedSource = null;
       const khTitle = Title(
-        provider: '4khdhub',
+        provider: 'hdplay4u',
         subjectId: '/movie/inception-2010',
         mediaType: MediaType.movie,
         title: 'Inception',
@@ -553,7 +553,7 @@ class _TestCustomCatalogService extends FakeCatalogService {
     }
     return const [
       Release(
-        provider: '4khdhub',
+        provider: 'hdplay4u',
         filename: 'Inception.2010.1080p.mkv',
         quality: ReleaseQuality.p1080,
         sizeBytes: 2000000000,

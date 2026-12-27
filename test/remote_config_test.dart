@@ -42,7 +42,7 @@ void main() {
           "providers": {
             "pusatfilm21": "https://new4.pusatfilm21info.com/",
             "samehadaku": "https://samehadaku.li",
-            "4khdhub": "https://4khdhub.one"
+            "hdplay4u": "https://hdplay4u.net"
           },
           "announcement": "Sedang gangguan"
         }
@@ -50,7 +50,7 @@ void main() {
       );
       expect(config.pusatFilmBaseUrl, 'https://new4.pusatfilm21info.com');
       expect(config.samehadakuBaseUrl, 'https://samehadaku.li');
-      expect(config.fourKHdHubBaseUrl, 'https://4khdhub.one');
+      expect(config.hdPlay4uBaseUrl, 'https://hdplay4u.net');
       expect(config.announcement, 'Sedang gangguan');
     });
 

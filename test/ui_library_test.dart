@@ -135,7 +135,7 @@ void main() {
       releaseYear: 2024,
     );
     await favoritesRepo.toggleFavorite(
-      provider: '4khdhub',
+      provider: 'hdplay4u',
       subjectId: 'fav-2',
       title: 'Favorit Dua',
       mediaType: MediaType.series,
@@ -333,7 +333,7 @@ void main() {
       expect(find.text('PusatFilm21'), findsNothing);
       expect(find.text('Samehadaku'), findsNothing);
       expect(find.text('MovieBox'), findsNothing);
-      expect(find.text('4KHDHub'), findsNothing);
+      expect(find.text('HDPlay4u'), findsNothing);
     });
 
     testWidgets('ketuk Tentang Pilem tampilkan Pilem by cndr.id & 7x buka Pengaturan Lanjutan', (
@@ -438,7 +438,7 @@ void main() {
       expect(container.read(posterSizeProvider), 'Besar');
     });
 
-    testWidgets('Pengaturan Lanjutan: mode Manual toggle provider 4KHDHub tersimpan', (
+    testWidgets('Pengaturan Lanjutan: mode Manual toggle provider HDPlay4u tersimpan', (
       tester,
     ) async {
       await pumpScreen(
@@ -452,14 +452,14 @@ void main() {
       await tester.tap(manualChip);
       await pumpCalm(tester);
 
-      final khSwitch = find.byKey(const ValueKey('provider-switch-4khdhub'));
+      final khSwitch = find.byKey(const ValueKey('provider-switch-hdplay4u'));
       await tester.ensureVisible(khSwitch);
       await tester.tap(khSwitch);
       await pumpCalm(tester);
 
       final row = await (db.select(
         db.providers,
-      )..where((t) => t.providerKey.equals('4khdhub'))).getSingle();
+      )..where((t) => t.providerKey.equals('hdplay4u'))).getSingle();
       expect(row.enabled, isFalse);
     });
 

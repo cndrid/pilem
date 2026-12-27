@@ -114,7 +114,7 @@ void main() {
         title: 'Judul B',
       );
       const c = Title(
-        provider: '4khdhub',
+        provider: 'hdplay4u',
         subjectId: 'x1',
         mediaType: MediaType.movie,
         title: 'Judul A',
@@ -168,7 +168,7 @@ void main() {
       expect(busy.providerKey, 'moviebox');
       expect(busy.userMessage, contains('sibuk'));
       expect(
-        ProviderException.expiredToken('4khdhub').userMessage,
+        ProviderException.expiredToken('hdplay4u').userMessage,
         contains('kedaluwarsa'),
       );
       expect(
