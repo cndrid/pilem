@@ -42,7 +42,12 @@ class PilemBrandLogo extends StatelessWidget {
 /// Callback buka detail judul. [resumePosition] adalah posisi
 /// lanjut-menonton (nol bila mulai dari awal).
 typedef OpenTitleCallback =
-    void Function(Title title, Duration resumePosition);
+    void Function(
+      Title title,
+      Duration resumePosition, {
+      int? resumeSeason,
+      int? resumeEpisode,
+    });
 
 /// Callback putar: integrasi meneruskan [PlaybackSource] ke pemutar internal.
 typedef PlayCallback = void Function(PlaybackSource source);
