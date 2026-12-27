@@ -4,10 +4,10 @@ import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
-/// Warna latar video splash. Latar video diratakan ke warna aplikasi
-/// `#0A0F0D`; nilai ini adalah hasil decode H.264-nya (`#080D0C`) agar
-/// letterbox menyatu persis dengan video tanpa garis sambungan.
-const pilemSplashBackground = Color(0xFF080D0C);
+/// Warna latar splash: hitam murni `#000000`, sama persis dengan latar
+/// video splash, jadi letterbox menyatu tanpa garis sambungan di layar
+/// Android portrait maupun Windows landscape.
+const pilemSplashBackground = Color(0xFF000000);
 
 /// Abstraksi pemutar splash agar bisa dites dengan pemutar palsu.
 abstract class SplashVideoPlayer {
@@ -60,18 +60,18 @@ class MediaKitSplashVideoPlayer implements SplashVideoPlayer {
 
 /// Splash pembuka video logo Pilem.
 ///
-/// - Latar penuh warna video; video di tengah `BoxFit.contain` sehingga logo
-///   tidak pernah terpotong: Android portrait ter-letterbox di latar yang
-///   sama, Windows landscape mengisi layar.
+/// - Latar penuh hitam murni; video di tengah `BoxFit.contain` sehingga logo
+///   tidak pernah terpotong: Android portrait mengisi layar, Windows
+///   landscape ter-letterbox hitam yang menyatu.
 /// - Selesai otomatis saat video tamat; ketuk/klik untuk melewati.
-/// - Pengaman: timeout 5 detik dan galat pemutar langsung masuk Beranda,
+/// - Pengaman: timeout 6 detik dan galat pemutar langsung masuk Beranda,
 ///   tidak pernah macet di splash.
 class PilemSplashVideoOverlay extends StatefulWidget {
   const PilemSplashVideoOverlay({
     super.key,
     required this.onFinished,
     this.playerFactory,
-    this.timeout = const Duration(seconds: 5),
+    this.timeout = const Duration(seconds: 6),
   });
 
   final VoidCallback onFinished;
