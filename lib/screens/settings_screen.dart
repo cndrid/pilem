@@ -734,7 +734,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             for (final row in data.providers.where(
                               (p) => const [
                                 'pusatfilm21',
-                                '4khdhub',
+                                'hdplay4u',
                                 'samehadaku',
                                 'moviebox',
                               ].contains(p.providerKey),

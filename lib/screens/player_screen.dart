@@ -575,7 +575,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   const Text(
-                    'Dipakai otomatis saat membuka video multi-audio (mis. 4KHDHub Dual/Multi-Audio).',
+                    'Dipakai otomatis saat membuka video multi-audio (mis. HDPlay4u Dual/Multi-Audio).',
                     style: TextStyle(
                       fontSize: 13,
                       color: PilemColors.textMuted,
