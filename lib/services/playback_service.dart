@@ -23,6 +23,13 @@ const Duration _saveInterval = Duration(seconds: 10);
 /// Perubahan posisi minimum agar layak disimpan (mengabaikan jitter).
 const Duration _minPositionChange = Duration(seconds: 2);
 
+/// Jendela waktu fallback resume: seek ulang hanya dalam rentang ini
+/// setelah media dibuka, supaya tidak melawan seek pengguna.
+const Duration _pendingResumeWindow = Duration(seconds: 15);
+
+/// Selisih posisi dari target resume yang masih dianggap "sudah sampai".
+const Duration _pendingResumeTolerance = Duration(seconds: 5);
+
 // ---------------------------------------------------------------------------
 // Engine pemutar (abstraksi di atas media_kit Player)
 // ---------------------------------------------------------------------------
@@ -591,6 +598,16 @@ class PlaybackService extends Notifier<PlaybackState> {
   Duration _currentPosition = Duration.zero;
   Duration _currentDuration = Duration.zero;
 
+  /// Target resume yang belum terbukti tercapai di engine. Seek yang
+  /// dikirim sebelum media/durasi siap bisa diabaikan mpv, jadi posisi
+  /// ini dijaga sampai engine melaporkan posisi dekat target, atau
+  /// fallback seek sekali dikirim setelah durasi diketahui.
+  Duration? _pendingResumePosition;
+  DateTime? _pendingResumeDeadline;
+  bool _pendingResumeDurationKnown = false;
+  bool _pendingResumePositionKnown = false;
+  Duration _lastEnginePosition = Duration.zero;
+
   Duration _lastSavedPosition = Duration.zero;
   DateTime? _lastSavedAt;
   bool _completedMarked = false;
@@ -666,6 +683,7 @@ class PlaybackService extends Notifier<PlaybackState> {
   Future<void> play({required PlaybackSource source}) async {
     final session = ++_sessionId;
     _reconnecting = false;
+    _clearPendingResume();
     // Simpan posisi sumber lama sebelum berganti.
     await _saveProgress(force: true);
     if (session != _sessionId) return;
@@ -758,7 +776,18 @@ class PlaybackService extends Notifier<PlaybackState> {
         userMessage: 'Pemutar belum siap, coba lagi sebentar lagi.',
       );
     }
-    final media = mk.Media(source.url, httpHeaders: source.headers);
+    // Posisi awal diteruskan ke mpv lewat Media.start (diterapkan saat
+    // file dibuka), plus fallback seek sekali bila ternyata engine
+    // tetap mulai dari awal — seek manual tepat setelah open() sering
+    // diabaikan karena media/durasi belum siap.
+    _armPendingResume(source.resumePosition);
+    final media = mk.Media(
+      source.url,
+      httpHeaders: source.headers,
+      start: source.resumePosition > Duration.zero
+          ? source.resumePosition
+          : null,
+    );
     try {
       await engine.open(media);
     } catch (e) {
@@ -773,13 +802,11 @@ class PlaybackService extends Notifier<PlaybackState> {
       throw _wrapOpenError(e, source);
     }
     if (source.resumePosition > Duration.zero) {
-      try {
-        await engine.seek(source.resumePosition);
-      } catch (_) {
-        // Gagal seek resume bukan fatal — mulai dari awal.
-      }
       _currentPosition = source.resumePosition;
       state = state.copyWith(position: source.resumePosition);
+      // Durasi mungkin sudah diketahui dari sesi sebelumnya (ganti
+      // kualitas/reconnect): coba fallback sekarang juga.
+      _maybeApplyPendingResume();
     }
     final selectedSub = source.selectedSubtitle;
     if (selectedSub != null &&
@@ -954,6 +981,8 @@ class PlaybackService extends Notifier<PlaybackState> {
   /// Lompat ke [position] (dibatasi 0..durasi) + simpan posisi tonton.
   Future<void> seek(Duration position) async {
     if (_currentSource == null) return;
+    // Seek manual pengguna menang atas fallback resume.
+    _clearPendingResume();
     var target = position;
     if (target.isNegative) target = Duration.zero;
     if (_currentDuration > Duration.zero && target > _currentDuration) {
@@ -1552,6 +1581,7 @@ class PlaybackService extends Notifier<PlaybackState> {
   Future<void> stop() async {
     _sessionId++;
     _reconnecting = false;
+    _clearPendingResume();
     await _saveProgress(force: true);
     try {
       await _engine?.stop();
@@ -1570,6 +1600,7 @@ class PlaybackService extends Notifier<PlaybackState> {
   Future<void> dispose() async {
     _sessionId++;
     _reconnecting = false;
+    _clearPendingResume();
     await _saveProgress(force: true);
     await _cancelSubscriptions();
     try {
@@ -1645,8 +1676,87 @@ class PlaybackService extends Notifier<PlaybackState> {
 
   // -- Pelacakan posisi + selesai -------------------------------------------
 
+  void _armPendingResume(Duration resumePosition) {
+    _lastEnginePosition = Duration.zero;
+    if (resumePosition <= Duration.zero) {
+      _clearPendingResume();
+      return;
+    }
+    _pendingResumePosition = resumePosition;
+    _pendingResumeDeadline = _now.add(_pendingResumeWindow);
+    _pendingResumeDurationKnown = false;
+    _pendingResumePositionKnown = false;
+  }
+
+  void _clearPendingResume() {
+    _pendingResumePosition = null;
+    _pendingResumeDeadline = null;
+    _pendingResumeDurationKnown = false;
+    _pendingResumePositionKnown = false;
+  }
+
+  bool get _pendingResumeExpired {
+    final deadline = _pendingResumeDeadline;
+    return deadline != null && _now.isAfter(deadline);
+  }
+
+  /// Fallback resume sekali jalan: bila durasi sudah diketahui dan
+  /// posisi engine masih jauh di belakang target, seek ke target.
+  /// Bila posisi sudah dekat target (Media.start bekerja), selesai
+  /// tanpa seek tambahan.
+  void _maybeApplyPendingResume() {
+    final target = _pendingResumePosition;
+    if (target == null) return;
+    if (_pendingResumeExpired) {
+      _clearPendingResume();
+      return;
+    }
+    if (_lastEnginePosition >= target - _pendingResumeTolerance) {
+      _clearPendingResume();
+      return;
+    }
+    // Tunggu event durasi media yang baru dibuka — durasi sesi lama
+    // tidak membuktikan media ini siap di-seek.
+    if (!_pendingResumeDurationKnown ||
+        !_pendingResumePositionKnown ||
+        _currentDuration <= Duration.zero) {
+      return;
+    }
+    if (_currentDuration <= target) {
+      // Target di luar durasi media ini — tidak bisa di-seek.
+      _clearPendingResume();
+      return;
+    }
+    _clearPendingResume();
+    _currentPosition = target;
+    state = state.copyWith(position: target);
+    unawaited(() async {
+      try {
+        await _engine?.seek(target);
+      } catch (_) {
+        // Gagal seek resume bukan fatal — mulai dari awal.
+      }
+    }());
+  }
+
   void _onPosition(Duration position) {
     final value = position.isNegative ? Duration.zero : position;
+    _lastEnginePosition = value;
+    // Posisi yang dilaporkan setelah durasi diketahui adalah bukti
+    // posisi awal engine yang sebenarnya (Media.start bekerja/tidak).
+    if (_pendingResumeDurationKnown) _pendingResumePositionKnown = true;
+    final target = _pendingResumePosition;
+    if (target != null) {
+      if (_pendingResumeExpired ||
+          value >= target - _pendingResumeTolerance) {
+        _clearPendingResume();
+      } else {
+        // Engine masih di awal padahal resume diminta: jangan timpa
+        // posisi resume di state/riwayat dengan posisi awal ini.
+        _maybeApplyPendingResume();
+        return;
+      }
+    }
     _currentPosition = value;
     if (state.position != value) {
       state = state.copyWith(position: value);
@@ -1657,9 +1767,11 @@ class PlaybackService extends Notifier<PlaybackState> {
   void _onDuration(Duration duration) {
     final value = duration.isNegative ? Duration.zero : duration;
     _currentDuration = value;
+    if (value > Duration.zero) _pendingResumeDurationKnown = true;
     if (state.duration != value) {
       state = state.copyWith(duration: value);
     }
+    _maybeApplyPendingResume();
   }
 
   void _onPlaying(bool playing) {
