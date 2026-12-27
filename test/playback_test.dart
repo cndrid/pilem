@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ffi' hide Size;
 import 'dart:io';
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -535,7 +536,8 @@ void main() {
       return rows.isEmpty ? null : rows.first;
     }
 
-    test('play membuka URL + header dan seek ke resumePosition', () async {
+    test('play membuka URL + header + Media.start di resumePosition',
+        () async {
       await service.play(source: _movieSource(resume: const Duration(minutes: 10)));
 
       expect(engine.openCalls, 1);
@@ -544,17 +546,78 @@ void main() {
         engine.openedMedia.single.httpHeaders?['User-Agent'],
         'Pilem/0.1.0',
       );
-      expect(engine.seekCalls, [const Duration(minutes: 10)]);
+      // Posisi awal lewat Media.start, bukan seek tepat setelah open
+      // (seek saat media belum siap bisa diabaikan mpv).
+      expect(engine.openedMedia.single.start, const Duration(minutes: 10));
+      expect(engine.seekCalls, isEmpty);
       expect(container.read(playbackServiceProvider).position,
           const Duration(minutes: 10));
       expect(container.read(playbackServiceProvider).isPlaying, isTrue);
       expect(container.read(playbackServiceProvider).isLoading, isFalse);
     });
 
+    test('fallback resume: engine mulai dari awal, seek sekali setelah '
+        'durasi diketahui', () async {
+      await service.play(source: _movieSource(resume: const Duration(minutes: 10)));
+
+      // Engine mengabaikan start: posisi jalan dari awal, durasi belum tahu.
+      engine.emitPosition(const Duration(seconds: 1));
+      await _flush();
+      expect(engine.seekCalls, isEmpty);
+      // Posisi awal tidak menimpa posisi resume di state.
+      expect(container.read(playbackServiceProvider).position,
+          const Duration(minutes: 10));
+
+      engine.emitDuration(const Duration(seconds: 3600));
+      // Posisi berikutnya membuktikan engine benar-benar dari awal.
+      engine.emitPosition(const Duration(seconds: 2));
+      await _flush();
+      expect(engine.seekCalls, [const Duration(minutes: 10)]);
+
+      // Sekali saja: event berikutnya tidak seek lagi.
+      engine.emitPosition(const Duration(seconds: 2));
+      engine.emitDuration(const Duration(seconds: 3600));
+      await _flush();
+      expect(engine.seekCalls, [const Duration(minutes: 10)]);
+    });
+
+    test('fallback resume tidak seek bila Media.start bekerja', () async {
+      await service.play(source: _movieSource(resume: const Duration(minutes: 10)));
+
+      engine.emitDuration(const Duration(seconds: 3600));
+      engine.emitPosition(const Duration(minutes: 10, seconds: 1));
+      await _flush();
+      expect(engine.seekCalls, isEmpty);
+      expect(container.read(playbackServiceProvider).position,
+          const Duration(minutes: 10, seconds: 1));
+    });
+
+    test('seek manual pengguna membatalkan fallback resume', () async {
+      await service.play(source: _movieSource(resume: const Duration(minutes: 10)));
+      engine.emitPosition(const Duration(seconds: 1));
+      await service.seek(const Duration(seconds: 30));
+      engine.emitDuration(const Duration(seconds: 3600));
+      engine.emitPosition(const Duration(seconds: 31));
+      await _flush();
+      expect(engine.seekCalls, [const Duration(seconds: 30)]);
+    });
+
+    test('fallback resume kedaluwarsa setelah jendela waktu', () async {
+      await service.play(source: _movieSource(resume: const Duration(minutes: 10)));
+      now = now.add(const Duration(seconds: 16));
+      engine.emitDuration(const Duration(seconds: 3600));
+      engine.emitPosition(const Duration(seconds: 3));
+      await _flush();
+      expect(engine.seekCalls, isEmpty);
+      expect(container.read(playbackServiceProvider).position,
+          const Duration(seconds: 3));
+    });
+
     test('play tanpa resume tidak seek', () async {
       await service.play(source: _movieSource());
 
       expect(engine.openCalls, 1);
+      expect(engine.openedMedia.single.start, isNull);
       expect(engine.seekCalls, isEmpty);
       expect(container.read(playbackServiceProvider).position, Duration.zero);
     });
@@ -1037,7 +1100,7 @@ void main() {
         final updated = container.read(playbackServiceProvider);
         expect(engine.openCalls, 2);
         expect(engine.openedMedia.last.uri, 'https://stream.pilem.local/720p');
-        expect(engine.seekCalls.last, const Duration(seconds: 420));
+        expect(engine.openedMedia.last.start, const Duration(seconds: 420));
         expect(engine.rateCalls.last, 1.5);
         expect(engine.subtitleTrackCalls.length, 2);
         expect(updated.selectedQuality?.label, '720p');
@@ -1265,7 +1328,7 @@ void main() {
 
           final state = container.read(playbackServiceProvider);
           expect(engine.openCalls, 3);
-          expect(engine.seekCalls.last, const Duration(minutes: 5));
+          expect(engine.openedMedia.last.start, const Duration(minutes: 5));
           expect(catalog.refreshCalls, 0);
           expect(state.hasError, isFalse);
           expect(state.isReconnecting, isFalse);
@@ -1435,6 +1498,43 @@ void main() {
       await tester.tap(find.byTooltip('Putar'));
       await tester.pump();
       expect(fake.resumeCalls, 1);
+    });
+
+    testWidgets('kursor hilang bersama kontrol saat memutar, muncul lagi '
+        'saat hover', (tester) async {
+      final fake = FakePlaybackService(
+        initialState: PlaybackState(
+          source: _movieSource(),
+          position: const Duration(seconds: 60),
+          duration: const Duration(seconds: 3600),
+          isPlaying: true,
+        ),
+      );
+      await pumpPlayer(tester, fake: fake, source: _movieSource());
+
+      MouseCursor? playerCursor() {
+        for (final region
+            in tester.widgetList<MouseRegion>(find.byType(MouseRegion))) {
+          if (region.onHover != null) return region.cursor;
+        }
+        return null;
+      }
+
+      expect(playerCursor(), SystemMouseCursors.basic);
+
+      // Kontrol auto-hide setelah 3 detik memutar -> kursor ikut hilang.
+      await tester.pump(const Duration(seconds: 3, milliseconds: 100));
+      expect(playerCursor(), SystemMouseCursors.none);
+
+      // Gerakan mouse memunculkan kontrol + kursor lagi.
+      final gesture = await tester.createGesture(
+        kind: PointerDeviceKind.mouse,
+      );
+      await gesture.addPointer(location: const Offset(640, 400));
+      await gesture.moveTo(const Offset(641, 400));
+      await tester.pump();
+      expect(playerCursor(), SystemMouseCursors.basic);
+      await gesture.removePointer();
     });
 
     testWidgets('tombol tutup memanggil stop', (tester) async {

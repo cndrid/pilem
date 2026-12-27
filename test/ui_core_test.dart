@@ -103,7 +103,7 @@ void main() {
       await tester.pumpWidget(
         pumpWithDb(
           HomeScreen(
-            onOpenTitle: (_, _) {},
+            onOpenTitle: (_, _, {resumeSeason, resumeEpisode}) {},
             onOpenBrowse: (_) {},
             onCommand: (_) {},
           ),
@@ -135,7 +135,7 @@ void main() {
       await tester.pumpWidget(
         pumpWithDb(
           HomeScreen(
-            onOpenTitle: (_, _) {},
+            onOpenTitle: (_, _, {resumeSeason, resumeEpisode}) {},
             onOpenBrowse: (_) {},
             onCommand: (_) {},
           ),
@@ -163,7 +163,7 @@ void main() {
             theme: pilemTheme,
             home: Scaffold(
               body: HomeScreen(
-                onOpenTitle: (_, _) {},
+                onOpenTitle: (_, _, {resumeSeason, resumeEpisode}) {},
                 onOpenBrowse: (_) {},
                 onCommand: (_) {},
               ),
@@ -198,7 +198,7 @@ void main() {
       await tester.pumpWidget(
         pumpWithDb(
           HomeScreen(
-            onOpenTitle: (_, _) {},
+            onOpenTitle: (_, _, {resumeSeason, resumeEpisode}) {},
             onOpenBrowse: (_) {},
             onSearchSubmitted: (q) => moodQuery = q,
             onCommand: (_) {},
@@ -224,7 +224,7 @@ void main() {
         pumpWithDb(
           SearchScreen(
             initialQuery: 'Dune',
-            onOpenTitle: (_, _) {},
+            onOpenTitle: (_, _, {resumeSeason, resumeEpisode}) {},
             onCommand: (_) {},
           ),
         ),
@@ -245,7 +245,7 @@ void main() {
         pumpWithDb(
           SearchScreen(
             initialQuery: 'zzzznothing',
-            onOpenTitle: (_, _) {},
+            onOpenTitle: (_, _, {resumeSeason, resumeEpisode}) {},
             onCommand: (_) {},
           ),
         ),
@@ -269,7 +269,7 @@ void main() {
         pumpWithDb(
           SearchScreen(
             initialQuery: 'Dune',
-            onOpenTitle: (title, _) => opened = title,
+            onOpenTitle: (title, _, {resumeSeason, resumeEpisode}) => opened = title,
             onCommand: (_) {},
           ),
         ),
@@ -291,7 +291,7 @@ void main() {
         pumpWithDb(
           BrowseScreen(
             initialPreset: BrowsePreset.trending,
-            onOpenTitle: (_, _) {},
+            onOpenTitle: (_, _, {resumeSeason, resumeEpisode}) {},
           ),
         ),
       );
