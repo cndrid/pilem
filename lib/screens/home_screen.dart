@@ -407,6 +407,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     };
   }
 
+  List<Title> _heroTitles(List<Title> feed) {
+    final withBackdrop = feed.where((t) => t.backdropUrl != null && t.backdropUrl!.trim().isNotEmpty).toList();
+    final rest = feed.where((t) => t.backdropUrl == null || t.backdropUrl!.trim().isEmpty).toList();
+    return [...withBackdrop, ...rest].take(4).toList();
+  }
+
   @override
   Widget build(BuildContext context) {
     final catalog = ref.watch(catalogServiceProvider);
@@ -444,7 +450,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   _HeroCarousel(
-                    titles: feed.take(4).toList(),
+                    titles: _heroTitles(feed),
                     loading: isLoading,
                     compact: compact,
                     onPlayTitle: (title) {
@@ -790,7 +796,7 @@ class _HeroCarouselState extends ConsumerState<_HeroCarousel> {
 
   @override
   Widget build(BuildContext context) {
-    final heroHeight = widget.compact ? 500.0 : 450.0;
+    final heroHeight = widget.compact ? 460.0 : 450.0;
     if (widget.loading) {
       return Container(
         height: heroHeight,
@@ -964,6 +970,7 @@ class _HeroSlide extends StatelessWidget {
           title: title.title,
           provider: title.provider,
           fit: BoxFit.cover,
+          alignment: Alignment.topCenter,
           showInitialsFallback: false,
         ),
         // Vignette kiri & bawah menyatu mulus ke latar #0A0F0D.

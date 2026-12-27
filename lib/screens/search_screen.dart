@@ -81,6 +81,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   int _page = 1;
   bool _hasMore = true;
   bool _initialized = false;
+  Timer? _typingTimer;
 
   bool get _isIdle =>
       _query.trim().isEmpty &&
@@ -122,6 +123,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
   @override
   void dispose() {
+    _typingTimer?.cancel();
     _scrollController.dispose();
     _controller.dispose();
     _focusNode.dispose();
@@ -389,7 +391,22 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                         controller: _controller,
                         focusNode: _focusNode,
                         onSubmitted: _submit,
-                        onChanged: (_) => setState(() {}),
+                        onChanged: (value) {
+                          setState(() {});
+                          _typingTimer?.cancel();
+                          final trimmed = value.trim();
+                          if (trimmed.length >= 2 && trimmed != _query) {
+                            _typingTimer = Timer(
+                              const Duration(milliseconds: 800),
+                              () {
+                                if (mounted &&
+                                    _controller.text.trim() == trimmed) {
+                                  _submit(trimmed);
+                                }
+                              },
+                            );
+                          }
+                        },
                         textInputAction: TextInputAction.search,
                         style: const TextStyle(
                           color: PilemColors.text,

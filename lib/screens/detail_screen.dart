@@ -857,6 +857,7 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
                               title: title.title,
                               provider: title.provider,
                               fit: BoxFit.cover,
+                              alignment: Alignment.topCenter,
                               showInitialsFallback: false,
                             )
                           : ClipRect(
@@ -1042,7 +1043,7 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
               crossAxisCount: compact ? 2 : 3,
               crossAxisSpacing: 12,
               mainAxisSpacing: 12,
-              childAspectRatio: compact ? 1.02 : 1.15,
+              childAspectRatio: compact ? 1.42 : 1.55,
             ),
             itemCount: episodes.length,
             itemBuilder: (context, index) {
@@ -1088,6 +1089,7 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
                                       _title.posterUrl,
                                   title: _title.title,
                                   provider: _title.provider,
+                                  alignment: Alignment.topCenter,
                                   showInitialsFallback: false,
                                 ),
                                 Container(

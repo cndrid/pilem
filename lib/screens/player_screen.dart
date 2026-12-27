@@ -1266,7 +1266,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                 ),
               if (_downloadSubtitleOpen)
                 _DownloadSubtitlePanel(
-                  initialQuery: cleanMovieboxTitle(source.title.title),
+                  initialQuery: subtitleSearchQuery(source.title.title),
                   releaseYear: source.title.releaseYear,
                   seasonNumber:
                       (source.seasonNumber != null && source.seasonNumber! > 1)
