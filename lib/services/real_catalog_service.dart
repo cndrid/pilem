@@ -1,7 +1,7 @@
 /// Layanan katalog nyata Pilem M0 — [RealCatalogService].
 ///
 /// Menjalankan pencarian/detail/stream PARALEL ke provider aktif
-/// (MovieBox utama + 4KHDHub cadangan), hasil pertama yang valid dipakai,
+/// (MovieBox utama + HDPlay4u cadangan), hasil pertama yang valid dipakai,
 /// yang gagal dicatat di `providers.last_error` dan dilempar sebagai
 /// [ProviderException] berbahasa Indonesia yang ramah. Hasil cadangan
 /// tampil dengan lencana providernya (field `provider` di model).
@@ -32,7 +32,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../data/app_database.dart';
 import '../data/repositories.dart';
 import '../models/catalog.dart';
-import 'fourkhdhub_client.dart';
+import 'hdplay4u_client.dart';
 import 'moviebox_client.dart';
 import 'provider_helpers.dart';
 import 'pusatfilm_client.dart';
@@ -262,7 +262,7 @@ SubtitleTrack subtitleFromJson(Map<String, dynamic> json) =>
 class RealCatalogService implements CatalogService {
   RealCatalogService({
     required MovieBoxClient movieBox,
-    required FourKHdHubClient fourkHub,
+    required HdPlay4uClient hdPlay4u,
     PusatFilmClient? pusatFilm,
     SamehadakuClient? samehadaku,
     required TmdbClient tmdb,
@@ -272,7 +272,7 @@ class RealCatalogService implements CatalogService {
     this.providerTimeout = const Duration(seconds: 20),
     this.listingTimeout = const Duration(seconds: 8),
   }) : _movieBox = movieBox,
-       _fourkHub = fourkHub,
+       _hdPlay4u = hdPlay4u,
        _pusatFilm = pusatFilm,
        _samehadaku = samehadaku,
        _tmdb = tmdb,
@@ -281,7 +281,7 @@ class RealCatalogService implements CatalogService {
        _db = db;
 
   final MovieBoxClient _movieBox;
-  final FourKHdHubClient _fourkHub;
+  final HdPlay4uClient _hdPlay4u;
   final PusatFilmClient? _pusatFilm;
   final SamehadakuClient? _samehadaku;
   final TmdbClient _tmdb;
@@ -377,7 +377,7 @@ class RealCatalogService implements CatalogService {
                 (k == 'pusatfilm21' && _pusatFilm != null) ||
                 (k == 'samehadaku' && _samehadaku != null) ||
                 k == 'moviebox' ||
-                k == '4khdhub',
+                k == 'hdplay4u',
           )
           .toList();
       if (active.isNotEmpty) return active;
@@ -387,7 +387,7 @@ class RealCatalogService implements CatalogService {
     return [
       if (_pusatFilm != null) 'pusatfilm21',
       if (_samehadaku != null) 'samehadaku',
-      '4khdhub',
+      'hdplay4u',
       'moviebox',
     ];
   }
@@ -522,7 +522,7 @@ class RealCatalogService implements CatalogService {
         providerKey: 'moviebox',
         userMessage:
             'Tidak ada provider aktif. Aktifkan PusatFilm21, Samehadaku, MovieBox, '
-            'atau 4KHDHub di Pengaturan.',
+            'atau HDPlay4u di Pengaturan.',
       );
     }
 
@@ -530,7 +530,7 @@ class RealCatalogService implements CatalogService {
     final results = await Future.wait(
       active.map((key) async {
         try {
-          if ((key == '4khdhub' ||
+          if ((key == 'hdplay4u' ||
                   key == 'pusatfilm21' ||
                   key == 'samehadaku') &&
               page > 1) {
@@ -551,7 +551,7 @@ class RealCatalogService implements CatalogService {
                 .search(trimmed, page: page)
                 .timeout(listTimeout);
           } else {
-            titles = await _fourkHub.search(trimmed).timeout(listTimeout);
+            titles = await _hdPlay4u.search(trimmed).timeout(listTimeout);
           }
           return (key: key, titles: titles, error: null as Object?);
         } catch (e) {
@@ -603,7 +603,7 @@ class RealCatalogService implements CatalogService {
     }
 
     // Gabung terpadu: anime dari Samehadaku, film Indonesia dari PusatFilm21
-    // (cadangan MovieBox), film luar dari 4KHDHub, dan sisa MovieBox.
+    // (cadangan MovieBox), film luar dari HDPlay4u, dan sisa MovieBox.
     final shEnriched = shTitles.map((sh) {
       final counterpart =
           _findMatchingTitle(sh, khTitles) ?? _findMatchingTitle(sh, mbTitles);
@@ -747,7 +747,7 @@ class RealCatalogService implements CatalogService {
           } else if (key == 'moviebox') {
             titles = await _movieBox.browse().timeout(listTimeout);
           } else {
-            titles = await _fourkHub.browse().timeout(listTimeout);
+            titles = await _hdPlay4u.browse().timeout(listTimeout);
           }
           return (key: key, titles: titles, error: null as Object?);
         } catch (e) {
@@ -1003,8 +1003,15 @@ class RealCatalogService implements CatalogService {
         details = await _movieBox
             .details(audioId ?? subjectId)
             .timeout(providerTimeout);
+      } else if (provider == 'hdplay4u') {
+        details = await _hdPlay4u.details(subjectId).timeout(providerTimeout);
       } else if (provider == '4khdhub') {
-        details = await _fourkHub.details(subjectId).timeout(providerTimeout);
+        // Riwayat lama dari provider yang sudah diganti HDPlay4u.
+        throw const ProviderException(
+          providerKey: '4khdhub',
+          userMessage:
+              'Judul ini dari sumber lama yang sudah diganti. Cari lagi judulnya, sekarang tersedia lewat HDPlay4u.',
+        );
       } else {
         throw ProviderException.notFound(provider);
       }
@@ -1064,8 +1071,8 @@ class RealCatalogService implements CatalogService {
     int? episode,
     String? audioId,
   }) {
-    if (provider == '4khdhub') {
-      _fourkHub.clearResolveCache();
+    if (provider == 'hdplay4u') {
+      _hdPlay4u.clearResolveCache();
     } else if (provider == 'pusatfilm21') {
       _pusatFilm?.clearCache();
     } else if (provider == 'samehadaku') {
@@ -1128,8 +1135,8 @@ class RealCatalogService implements CatalogService {
         releases = await _movieBox
             .streams(audioId ?? subjectId, season: se, episode: ep)
             .timeout(providerTimeout);
-      } else if (provider == '4khdhub') {
-        releases = await _fourkHub
+      } else if (provider == 'hdplay4u') {
+        releases = await _hdPlay4u
             .releases(subjectId, season: se, episode: ep)
             .timeout(providerTimeout);
       } else {
@@ -1180,8 +1187,8 @@ class RealCatalogService implements CatalogService {
     int? season,
     int? episode,
   }) async {
-    if (provider == '4khdhub') {
-      return _getCrossProviderSubtitlesForFourk(
+    if (provider == 'hdplay4u') {
+      return _getCrossProviderSubtitlesForHdPlay4u(
         subjectId,
         title: title,
         releaseYear: releaseYear,
@@ -1250,9 +1257,9 @@ class RealCatalogService implements CatalogService {
     return sorted;
   }
 
-  /// Cari subtitle lintas-provider (MovieBox) untuk judul 4KHDHub.
+  /// Cari subtitle lintas-provider (MovieBox) untuk judul HDPlay4u.
   /// Kegagalan apa pun mengembalikan list kosong agar pemutaran tidak terhenti.
-  Future<List<SubtitleTrack>> _getCrossProviderSubtitlesForFourk(
+  Future<List<SubtitleTrack>> _getCrossProviderSubtitlesForHdPlay4u(
     String subjectId, {
     String? title,
     int? releaseYear,
@@ -1262,7 +1269,7 @@ class RealCatalogService implements CatalogService {
     var effectiveTitle = title?.trim();
     var effectiveYear = releaseYear;
     if (effectiveTitle == null || effectiveTitle.isEmpty) {
-      final detailsRaw = await _readCache('details', '4khdhub|$subjectId|');
+      final detailsRaw = await _readCache('details', 'hdplay4u|$subjectId|');
       if (detailsRaw != null) {
         final cachedDetails = _decodeObject(detailsRaw, titleDetailsFromJson);
         if (cachedDetails != null) {
@@ -1277,7 +1284,7 @@ class RealCatalogService implements CatalogService {
 
     final se = season ?? 0;
     final ep = episode ?? 0;
-    final cacheKey = '4khdhub_mb_sub|$subjectId|s${se}e$ep';
+    final cacheKey = 'hdplay4u_mb_sub|$subjectId|s${se}e$ep';
     final cachedRaw = await _readCache('captions', cacheKey);
     if (cachedRaw != null) {
       final cached = _decodeList(cachedRaw, subtitleFromJson);
@@ -1291,7 +1298,7 @@ class RealCatalogService implements CatalogService {
           .search(cleanQuery)
           .timeout(providerTimeout);
       final target = Title(
-        provider: '4khdhub',
+        provider: 'hdplay4u',
         subjectId: subjectId,
         mediaType: se > 0 ? MediaType.series : MediaType.movie,
         title: effectiveTitle,
@@ -1451,18 +1458,18 @@ class RealCatalogService implements CatalogService {
         episodeNumber: release.episodeNumber,
       );
     }
-    if (release.provider == '4khdhub') {
-      FourKResolved resolved;
+    if (release.provider == 'hdplay4u') {
+      HdPlay4uResolved resolved;
       try {
-        resolved = await _fourkHub
+        resolved = await _hdPlay4u
             .resolveRelease(release)
             .timeout(providerTimeout);
       } on ProviderException {
         rethrow;
       } catch (e) {
         throw ProviderException(
-          providerKey: '4khdhub',
-          userMessage: 'Tidak ada mirror 4KHDHub yang bisa diputar.',
+          providerKey: 'hdplay4u',
+          userMessage: 'Tidak ada mirror HDPlay4u yang bisa diputar.',
           cause: e,
         );
       }
@@ -1471,7 +1478,7 @@ class RealCatalogService implements CatalogService {
         headers: resolved.headers,
         subtitles: resolvedSubtitle == null ? const [] : [resolvedSubtitle],
         selectedSubtitle: resolvedSubtitle,
-        maxHeight: null, // 4KHDHub: tanpa DASH.
+        maxHeight: null, // HDPlay4u: tanpa DASH.
         isDash: false,
         title: title,
         seasonNumber: release.seasonNumber,
@@ -1812,7 +1819,7 @@ List<int> _hmacKeyFromEnvironment() {
   }
 }
 
-/// Provider layanan katalog nyata (MovieBox + 4KHDHub + TMDB).
+/// Provider layanan katalog nyata (MovieBox + HDPlay4u + TMDB).
 ///
 /// Dipakai sebagai override `catalogServiceProvider` di `main.dart`
 /// (langkah integrasi M0). Bukan default provider itu sendiri, supaya
@@ -1865,14 +1872,13 @@ final realCatalogServiceProvider = Provider<RealCatalogService>((ref) {
     writeSetting: settings.setString,
   );
 
-  final fourkHub = FourKHdHubClient(
-    baseUrlProvider: () async =>
-        (await remoteConfig.load()).fourKHdHubBaseUrl,
+  final hdPlay4u = HdPlay4uClient(
+    configProvider: remoteConfig.load,
     dio: Dio(
       BaseOptions(
         connectTimeout: const Duration(seconds: 5),
         receiveTimeout: const Duration(seconds: 20),
-        headers: {'User-Agent': fourKBrowserUserAgent},
+        headers: {'User-Agent': hdPlay4uBrowserUserAgent},
         maxRedirects: 5,
       ),
     ),
@@ -1903,7 +1909,7 @@ final realCatalogServiceProvider = Provider<RealCatalogService>((ref) {
 
   return RealCatalogService(
     movieBox: movieBox,
-    fourkHub: fourkHub,
+    hdPlay4u: hdPlay4u,
     pusatFilm: pusatFilm,
     samehadaku: samehadaku,
     tmdb: tmdb,

@@ -25,13 +25,20 @@ class RemoteConfig {
   const RemoteConfig({
     this.pusatFilmBaseUrl,
     this.samehadakuBaseUrl,
-    this.fourKHdHubBaseUrl,
+    this.hdPlay4uBaseUrl,
+    this.hdPlay4uSecret,
+    this.hdPlay4uSealKey,
     this.announcement,
   });
 
   final String? pusatFilmBaseUrl;
   final String? samehadakuBaseUrl;
-  final String? fourKHdHubBaseUrl;
+  final String? hdPlay4uBaseUrl;
+
+  /// Konstanta publik pembuka segel stream HDPlay4u; diganti dari sini
+  /// bila situs merotasinya, tanpa rilis aplikasi baru.
+  final String? hdPlay4uSecret;
+  final String? hdPlay4uSealKey;
 
   /// Pengumuman singkat untuk pengguna; kosong berarti tidak ada.
   final String? announcement;
@@ -58,9 +65,18 @@ class RemoteConfig {
     return RemoteConfig(
       pusatFilmBaseUrl: providerUrl('pusatfilm21'),
       samehadakuBaseUrl: providerUrl('samehadaku'),
-      fourKHdHubBaseUrl: providerUrl('4khdhub'),
+      hdPlay4uBaseUrl: providerUrl('hdplay4u'),
+      hdPlay4uSecret: _validToken(providers is Map ? providers['hdplay4u_secret'] : null),
+      hdPlay4uSealKey: _validToken(providers is Map ? providers['hdplay4u_seal'] : null),
       announcement: announcement,
     );
+  }
+
+  static String? _validToken(Object? value) {
+    if (value is! String) return null;
+    final trimmed = value.trim();
+    if (trimmed.isEmpty || trimmed.length > 256) return null;
+    return trimmed;
   }
 
   static String? _validHttpsUrl(Object? value) {

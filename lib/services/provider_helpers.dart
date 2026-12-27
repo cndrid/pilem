@@ -482,7 +482,7 @@ String cleanSignCookie(String signCookie) {
 }
 
 // ---------------------------------------------------------------------------
-// Base64 / ROT13 (rantai GreenMotors 4KHDHub, §2.5)
+// Base64 / ROT13 (rantai GreenMotors HDPlay4u, §2.5)
 // ---------------------------------------------------------------------------
 
 /// ROT13 atas huruf ASCII saja.
@@ -528,7 +528,7 @@ bool isIndonesianTitle(Title title) {
   return false;
 }
 
-/// Normalisasi judul untuk pencocokan lintas-provider (MovieBox ↔ 4KHDHub).
+/// Normalisasi judul untuk pencocokan lintas-provider (MovieBox ↔ HDPlay4u).
 String normalizeMatchTitle(String raw) {
   return cleanMovieboxTitle(raw)
       .toLowerCase()
@@ -575,7 +575,7 @@ List<SubtitleTrack> sortSubtitlesPreferIndonesian(List<SubtitleTrack> tracks) {
 /// Pilih rilis default terbaik:
 /// - MovieBox: utamakan 480p (non-DASH dulu) agar pemutaran non-VIP tidak
 ///   terpotong 15 menit.
-/// - 4KHDHub: utamakan 1080p paling ringan (ukuran terkecil), lalu 720p paling
+/// - HDPlay4u: utamakan 1080p paling ringan (ukuran terkecil), lalu 720p paling
 ///   ringan agar tidak otomatis memuat file 4K berukuran puluhan GB.
 /// - Provider lain: rilis pertama.
 Release? pickPreferredRelease(List<Release> releases) {
@@ -592,7 +592,7 @@ Release? pickPreferredRelease(List<Release> releases) {
     }
     return releases.first;
   }
-  if (provider == '4khdhub') {
+  if (provider == 'hdplay4u') {
     final p1080 =
         releases.where((r) => r.quality == ReleaseQuality.p1080).toList();
     if (p1080.isNotEmpty) {
