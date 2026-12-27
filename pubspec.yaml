@@ -9,7 +9,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # followed by an optional build number separated by a +.
 # Both the version and the builder number may be overridden in flutter
 # build by specifying --build-name and --build-number, respectively.
-version: 1.0.7+8
+version: 1.0.8+9
 
 environment:
   sdk: ^3.14.0
@@ -74,6 +74,7 @@ flutter:
 
   assets:
     - assets/logo/pilem-logo.png
+    - assets/video/pilem_splash.mp4
 
   # To add custom fonts to your application, add a fonts section here,
   # in this "flutter" section. Each entry in this list should have a
