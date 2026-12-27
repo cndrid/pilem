@@ -52,14 +52,14 @@ Future<void> main() async {
   runApp(
     ProviderScope(
       overrides: [
-        // Katalog nyata (MovieBox + 4KHDHub + failover + TMDB opsional).
+        // Katalog nyata (MovieBox + HDPlay4u + failover + TMDB opsional).
         // Fake tetap dipakai tes lewat override `catalogServiceProvider`.
         //
         // CATATAN: kunci HMAC MovieBox dibaca dari variabel lingkungan
         // runtime `MOVIEBOX_HMAC_KEY_HEX` (lihat
         // `real_catalog_service.dart`) — TIDAK di-hardcode di sini maupun
         // di mana pun. Bila env kosong, MovieBox hampir pasti ditolak
-        // server dan failover ke 4KHDHub yang bekerja.
+        // server dan failover ke HDPlay4u yang bekerja.
         catalogServiceProvider.overrideWith(
           (ref) => ref.watch(realCatalogServiceProvider),
         ),

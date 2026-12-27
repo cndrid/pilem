@@ -119,7 +119,7 @@ String providerDisplayName(String providerKey) {
     'pusatfilm21' => 'PusatFilm21',
     'samehadaku' => 'Samehadaku',
     'moviebox' => 'MovieBox',
-    '4khdhub' => '4KHDHub',
+    'hdplay4u' => 'HDPlay4u',
     'dramachi' => 'Dramachi',
     'bdix_circleftp' => 'CircleFTP',
     'bdix_dhakaflix' => 'DhakaFlix',
