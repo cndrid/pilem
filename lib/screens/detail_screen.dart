@@ -28,6 +28,8 @@ class DetailScreen extends ConsumerStatefulWidget {
     super.key,
     required this.title,
     this.resumePosition = Duration.zero,
+    this.resumeSeason,
+    this.resumeEpisode,
     required this.onPlay,
     this.onDownload,
     this.onBack,
@@ -36,6 +38,11 @@ class DetailScreen extends ConsumerStatefulWidget {
 
   final Title title;
   final Duration resumePosition;
+
+  /// Season/episode terakhir ditonton; detail memilih episode ini
+  /// (bukan episode pertama) dan resume hanya berlaku untuknya.
+  final int? resumeSeason;
+  final int? resumeEpisode;
   final PlayCallback onPlay;
   final DownloadCallback? onDownload;
   final VoidCallback? onBack;
@@ -70,6 +77,18 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
   Map<String, double> _episodeProgress = {};
 
   Title get _title => _details?.title ?? widget.title;
+
+  /// Resume hanya berlaku untuk episode terakhir ditonton; memilih
+  /// episode lain mulai dari awal.
+  Duration get _effectiveResumePosition {
+    if (widget.resumePosition <= Duration.zero) return Duration.zero;
+    final resumeEpisode = widget.resumeEpisode;
+    if (resumeEpisode == null) return widget.resumePosition;
+    final matches =
+        _selectedSeason == widget.resumeSeason &&
+        _selectedEpisode?.number == resumeEpisode;
+    return matches ? widget.resumePosition : Duration.zero;
+  }
   bool get _isSeries => _title.mediaType == MediaType.series;
 
   @override
@@ -162,6 +181,21 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
         firstSeason = details.seasons.first;
         if (firstSeason.episodes.isNotEmpty) {
           firstEpisode = firstSeason.episodes.first;
+        }
+        // Lanjut nonton serial: pilih season/episode terakhir ditonton
+        // bila masih ada di katalog, bukan selalu episode pertama.
+        final resumeSeason = widget.resumeSeason;
+        final resumeEpisode = widget.resumeEpisode;
+        if (resumeSeason != null && resumeEpisode != null) {
+          for (final season in details.seasons) {
+            if (season.number != resumeSeason) continue;
+            for (final episode in season.episodes) {
+              if (episode.number == resumeEpisode) {
+                firstSeason = season;
+                firstEpisode = episode;
+              }
+            }
+          }
         }
       }
       final defaultAudio = details.audioTracks
@@ -384,7 +418,7 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
           episodeNumber:
               resolved.episodeNumber ??
               (_isSeries ? _selectedEpisode?.number : null),
-          resumePosition: widget.resumePosition,
+          resumePosition: _effectiveResumePosition,
           availableReleases: _releases,
           activeRelease: target,
         ),
@@ -479,7 +513,7 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
     ];
     final currentTab = tabs.contains(_activeTab) ? _activeTab : tabs.first;
 
-    final playLabel = widget.resumePosition > Duration.zero
+    final playLabel = _effectiveResumePosition > Duration.zero
         ? 'Lanjutkan'
         : (hasEpisodes
               ? 'Putar E${_selectedEpisode?.number ?? 1}'

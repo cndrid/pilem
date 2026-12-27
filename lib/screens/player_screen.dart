@@ -251,6 +251,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     }
     try {
       await service.play(source: widget.source);
+      _showControls();
     } on ProviderException {
       // Error sudah masuk state + toast lewat service; panel error
       // di build() yang menampilkannya.
@@ -454,12 +455,19 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   void _scheduleHideControls() {
     _hideTimer?.cancel();
-    if (_downloadSubtitleOpen) return;
+    // Menu/panel terbuka: kontrol (dan kursor) tetap tampil.
+    if (_downloadSubtitleOpen || _settingsMenuOpen) return;
     _hideTimer = Timer(const Duration(seconds: 3), () {
       if (!mounted) return;
-      final playing = ref.read(playbackServiceProvider).isPlaying;
-      if (playing && _controlsVisible) {
+      if (_downloadSubtitleOpen || _settingsMenuOpen) return;
+      final playback = ref.read(playbackServiceProvider);
+      if (playback.isPlaying && _controlsVisible) {
         setState(() => _controlsVisible = false);
+      } else if (playback.isLoading) {
+        // Media masih dimuat (belum playing): coba lagi sebentar lagi
+        // supaya kontrol tetap bisa hilang sendiri begitu memutar,
+        // tanpa menunggu sentuhan/hover berikutnya.
+        _scheduleHideControls();
       }
     });
   }
@@ -992,6 +1000,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             }
           },
         child: MouseRegion(
+          // Kursor panah ikut hilang bersama kontrol saat menonton;
+          // gerakan mouse (hover) memunculkan keduanya lagi.
+          cursor:
+              (_controlsVisible ||
+                  _settingsMenuOpen ||
+                  _downloadSubtitleOpen)
+              ? SystemMouseCursors.basic
+              : SystemMouseCursors.none,
           onHover: (_) => _showControls(),
           child: Stack(
             children: [

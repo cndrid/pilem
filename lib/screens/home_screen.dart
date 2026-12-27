@@ -1273,6 +1273,12 @@ class _ContinueWatchingSection extends StatelessWidget {
                         onTap: () => onOpenTitle(
                           title,
                           Duration(seconds: entry.progressSeconds),
+                          resumeSeason: entry.seasonNumber > 0
+                              ? entry.seasonNumber
+                              : null,
+                          resumeEpisode: entry.episodeNumber > 0
+                              ? entry.episodeNumber
+                              : null,
                         ),
                         borderRadius: BorderRadius.circular(14),
                         child: Column(
