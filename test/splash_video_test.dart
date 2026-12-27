@@ -80,7 +80,7 @@ void main() {
     expect(finished, 1);
   });
 
-  testWidgets('timeout pengaman 5 detik', (tester) async {
+  testWidgets('timeout pengaman 6 detik', (tester) async {
     final player = _FakeSplashPlayer();
     var finished = 0;
     await tester.pumpWidget(_host(player, () => finished++));
