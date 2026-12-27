@@ -3,7 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../design/pilem_theme.dart';
 import '../models/catalog.dart';
-import '../services/fourkhdhub_client.dart';
+import '../services/hdplay4u_client.dart';
 
 /// Logo resmi Pilem (`assets/logo/pilem-logo.png`) dengan fallback ikon play.
 class PilemBrandLogo extends StatelessWidget {
@@ -132,11 +132,11 @@ String formatPosition(int seconds) {
 /// ditolak (403 hotlink protection).
 Map<String, String> pilemImageHeaders(String? url, {String? provider}) {
   final headers = <String, String>{
-    'User-Agent': fourKBrowserUserAgent,
+    'User-Agent': hdPlay4uBrowserUserAgent,
   };
   final lower = (url ?? '').toLowerCase();
-  if (provider == '4khdhub' || lower.contains('4khdhub')) {
-    headers['Referer'] = 'https://4khdhub.one/';
+  if (provider == 'hdplay4u' || lower.contains('hdplay4u')) {
+    headers['Referer'] = 'https://hdplay4u.net/';
   } else if (provider == 'moviebox' ||
       lower.contains('aoneroom') ||
       lower.contains('inmoviebox') ||
