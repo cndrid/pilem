@@ -4,8 +4,10 @@ import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
-/// Warna latar video splash (sampel sudut frame video Pak).
-const pilemSplashBackground = Color(0xFF323C43);
+/// Warna latar video splash. Latar video diratakan ke warna aplikasi
+/// `#0A0F0D`; nilai ini adalah hasil decode H.264-nya (`#080D0C`) agar
+/// letterbox menyatu persis dengan video tanpa garis sambungan.
+const pilemSplashBackground = Color(0xFF080D0C);
 
 /// Abstraksi pemutar splash agar bisa dites dengan pemutar palsu.
 abstract class SplashVideoPlayer {
