@@ -189,6 +189,7 @@ class PilemNetworkImage extends StatelessWidget {
     required this.title,
     this.provider,
     this.fit = BoxFit.cover,
+    this.alignment = Alignment.center,
     this.width,
     this.height,
     this.showInitialsFallback = true,
@@ -198,6 +199,7 @@ class PilemNetworkImage extends StatelessWidget {
   final String title;
   final String? provider;
   final BoxFit fit;
+  final Alignment alignment;
   final double? width;
   final double? height;
   final bool showInitialsFallback;
@@ -213,6 +215,7 @@ class PilemNetworkImage extends StatelessWidget {
       width: width,
       height: height,
       fit: fit,
+      alignment: alignment,
       headers: pilemImageHeaders(cleanUrl, provider: provider),
       loadingBuilder: (context, child, loadingProgress) {
         if (loadingProgress == null) return child;
