@@ -254,7 +254,9 @@ List<Title> parseSamehadakuListingHtml(
         provider: samehadakuProviderKey,
         subjectId: slug,
         mediaType: mediaType,
-        title: titleText,
+        title: cleanDisplayTitle(titleText),
+        originalTitle:
+            cleanDisplayTitle(titleText) == titleText ? null : titleText,
         posterUrl: posterUrl,
         genres: const ['Anime'],
       ),
@@ -568,9 +570,11 @@ SamehadakuDetailsParsed parseSamehadakuDetailsHtml(
         provider: samehadakuProviderKey,
         subjectId: normalizedSlug,
         mediaType: mediaType,
-        title: title,
+        title: cleanDisplayTitle(title),
         originalTitle:
-            originalTitle != null && originalTitle.isNotEmpty ? originalTitle : null,
+            originalTitle != null && originalTitle.isNotEmpty
+                ? originalTitle
+                : (cleanDisplayTitle(title) == title ? null : title),
         releaseYear: year,
         overview: overview,
         posterUrl: posterUrl,

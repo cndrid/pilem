@@ -25,6 +25,7 @@ import 'package:flutter/foundation.dart';
 
 import '../models/catalog.dart';
 import 'hls_referer_proxy.dart';
+import 'provider_helpers.dart';
 import 'remote_config.dart';
 
 const String hdPlay4uBrowserUserAgent =
@@ -231,7 +232,8 @@ Title? hdPlay4uTitleFromItem(Map<String, dynamic> item) {
     mediaType: item['media_type']?.toString() == 'series'
         ? MediaType.series
         : MediaType.movie,
-    title: title,
+    title: cleanDisplayTitle(title),
+    originalTitle: cleanDisplayTitle(title) == title ? null : title,
     releaseYear: year,
     overview: item['overview']?.toString(),
     posterUrl: (item['poster'] ?? item['poster_url'])?.toString(),
@@ -550,9 +552,18 @@ class HdPlay4uClient {
           (item['imdb_id'] ?? movie['imdb_id'] ?? fallback?.subjectId ?? '')
               .toString(),
       mediaType: fallback?.mediaType ?? MediaType.movie,
-      title: (item['title'] ?? movie['title'] ?? fallback?.title ?? '')
-          .toString(),
-      originalTitle: item['original_title']?.toString(),
+      title: cleanDisplayTitle(
+        (item['title'] ?? movie['title'] ?? fallback?.title ?? '').toString(),
+      ),
+      originalTitle:
+          item['original_title']?.toString() ??
+          ((item['title'] ?? movie['title'])?.toString() != null &&
+                  cleanDisplayTitle(
+                        (item['title'] ?? movie['title']).toString(),
+                      ) !=
+                      (item['title'] ?? movie['title']).toString()
+              ? (item['title'] ?? movie['title']).toString()
+              : fallback?.originalTitle),
       releaseYear: year ?? fallback?.releaseYear,
       overview: (item['overview'] ?? movie['overview'] ?? fallback?.overview)
           ?.toString(),

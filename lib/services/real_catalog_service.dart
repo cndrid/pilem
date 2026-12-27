@@ -68,8 +68,13 @@ Title titleFromJson(Map<String, dynamic> json) => Title(
   provider: json['provider'] as String? ?? 'moviebox',
   subjectId: json['subjectId'] as String? ?? '',
   mediaType: MediaType.fromDbValue(json['mediaType'] as String? ?? 'movie'),
-  title: json['title'] as String? ?? 'Unknown',
-  originalTitle: json['originalTitle'] as String?,
+  title: cleanDisplayTitle(json['title'] as String? ?? 'Unknown'),
+  originalTitle:
+      json['originalTitle'] as String? ??
+      (cleanDisplayTitle(json['title'] as String? ?? 'Unknown') ==
+              (json['title'] as String? ?? 'Unknown')
+          ? null
+          : json['title'] as String?),
   releaseYear: (json['releaseYear'] as num?)?.toInt(),
   overview: json['overview'] as String?,
   posterUrl: json['posterUrl'] as String?,
@@ -170,9 +175,7 @@ TitleDetails titleDetailsFromJson(Map<String, dynamic> json) {
     }
   }
   return TitleDetails(
-    title: titleFromJson(
-      Map<String, dynamic>.from(json['title'] as Map),
-    ),
+    title: titleFromJson(Map<String, dynamic>.from(json['title'] as Map)),
     seasons: seasons,
     audioTracks: audioTracks,
   );
@@ -247,13 +250,12 @@ Map<String, dynamic> subtitleToJson(SubtitleTrack s) => {
   'format': s.format.dbValue,
 };
 
-SubtitleTrack subtitleFromJson(Map<String, dynamic> json) =>
-    SubtitleTrack(
-      name: json['name'] as String? ?? 'Unknown',
-      url: json['url'] as String? ?? '',
-      language: json['language'] as String?,
-      format: SubtitleFormat.fromDbValue(json['format'] as String?),
-    );
+SubtitleTrack subtitleFromJson(Map<String, dynamic> json) => SubtitleTrack(
+  name: json['name'] as String? ?? 'Unknown',
+  url: json['url'] as String? ?? '',
+  language: json['language'] as String?,
+  format: SubtitleFormat.fromDbValue(json['format'] as String?),
+);
 
 // ---------------------------------------------------------------------------
 // Layanan
@@ -344,10 +346,7 @@ class RealCatalogService implements CatalogService {
     }
   }
 
-  T? _decodeObject<T>(
-    String raw,
-    T Function(Map<String, dynamic>) fromJson,
-  ) {
+  T? _decodeObject<T>(String raw, T Function(Map<String, dynamic>) fromJson) {
     try {
       final decoded = jsonDecode(raw);
       if (decoded is! Map) return null;
@@ -363,12 +362,9 @@ class RealCatalogService implements CatalogService {
   /// Fallback ke keduanya bila DB tidak bisa dibaca.
   Future<List<String>> _activeProviderKeys() async {
     try {
-      final rows =
-          await (_db.select(_db.providers)
-                ..orderBy([
-                  (t) => OrderingTerm.asc(t.sortOrder),
-                ]))
-              .get();
+      final rows = await (_db.select(
+        _db.providers,
+      )..orderBy([(t) => OrderingTerm.asc(t.sortOrder)])).get();
       final active = rows
           .where((r) => r.enabled)
           .map((r) => r.providerKey)
@@ -416,7 +412,7 @@ class RealCatalogService implements CatalogService {
       provider: primary.provider,
       subjectId: primary.subjectId,
       mediaType: primary.mediaType,
-      title: primary.title,
+      title: cleanDisplayTitle(primary.title),
       originalTitle: primary.originalTitle ?? counterpart.originalTitle,
       releaseYear: primary.releaseYear ?? counterpart.releaseYear,
       overview: (primary.overview != null && primary.overview!.isNotEmpty)
@@ -535,11 +531,7 @@ class RealCatalogService implements CatalogService {
                   key == 'samehadaku') &&
               page > 1) {
             // Provider HTML tanpa paginasi — hanya halaman pertama.
-            return (
-              key: key,
-              titles: const <Title>[],
-              error: null as Object?,
-            );
+            return (key: key, titles: const <Title>[], error: null as Object?);
           }
           final List<Title> titles;
           if (key == 'pusatfilm21') {
@@ -644,9 +636,7 @@ class RealCatalogService implements CatalogService {
       if (_findMatchingTitle(kh, shEnriched) != null) continue;
       final counterpart =
           _findMatchingTitle(kh, mbTitles) ?? _findMatchingTitle(kh, pfTitles);
-      foreignKh.add(
-        counterpart == null ? kh : _enrichTitle(kh, counterpart),
-      );
+      foreignKh.add(counterpart == null ? kh : _enrichTitle(kh, counterpart));
     }
 
     final fallbackMb = <Title>[];
@@ -660,7 +650,7 @@ class RealCatalogService implements CatalogService {
 
     // Urutkan menurut relevansi terhadap kata pencarian supaya judul yang
     // paling cocok selalu di atas, apa pun provider asalnya.
-    final merged = rankTitlesByRelevance(<Title>[
+    final ranked = rankTitlesByRelevance(<Title>[
       ...pfPrimary,
       ...shEnriched,
       ...indoMbFallback,
@@ -668,6 +658,7 @@ class RealCatalogService implements CatalogService {
       ...fallbackMb,
     ], trimmed);
 
+    final merged = await _tmdb.enrichTitlesImages(ranked);
     unawaited(
       _writeCache(
         'search',
@@ -683,7 +674,7 @@ class RealCatalogService implements CatalogService {
   @override
   Future<List<Title>> browse(BrowsePreset preset) async {
     final baseFeed = await _loadBrowseBaseFeed();
-    return _sortBrowse(baseFeed, preset);
+    return _tmdb.enrichTitlesImages(_sortBrowse(baseFeed, preset));
   }
 
   @override
@@ -979,8 +970,7 @@ class RealCatalogService implements CatalogService {
   }) async {
     final active = await _activeProviderKeys();
     if (active.isEmpty) return const [];
-    final cacheKey =
-        'v1|${collection.id}|p$page|${active.join(',')}';
+    final cacheKey = 'v1|${collection.id}|p$page|${active.join(',')}';
     final cachedRaw = await _readCache('collection', cacheKey);
     if (cachedRaw != null) {
       final cached = _decodeList(cachedRaw, titleFromJson);
@@ -1081,7 +1071,9 @@ class RealCatalogService implements CatalogService {
         for (final p in pools) {
           results.addAll(p);
         }
-      } else if (page <= 3 && active.contains('pusatfilm21') && _pusatFilm != null) {
+      } else if (page <= 3 &&
+          active.contains('pusatfilm21') &&
+          _pusatFilm != null) {
         final extraQueries = page == 2
             ? const ['horor', 'komedi', 'cinta', 'setan']
             : const ['keluarga', 'aksi', 'malam', 'rahasia'];
@@ -1225,9 +1217,7 @@ class RealCatalogService implements CatalogService {
     tasks.add(safe(_loadBrowseBaseFeed));
 
     final pools = await Future.wait(tasks);
-    final candidates = <Title>[
-      for (final pool in pools) ...pool,
-    ];
+    final candidates = <Title>[for (final pool in pools) ...pool];
 
     final ranked = rankSimilarTitles(title, candidates, limit: limit);
     if (ranked.isNotEmpty) {
@@ -1293,8 +1283,7 @@ class RealCatalogService implements CatalogService {
         // Riwayat lama dari provider yang sudah diganti HDPlay4u.
         throw const ProviderException(
           providerKey: '4khdhub',
-          userMessage:
-              'Judul ini dari sumber lama yang sudah diganti. Cari lagi judulnya, sekarang tersedia lewat HDPlay4u.',
+          userMessage: 'Judul ini dari sumber lama yang sudah diganti. Cari lagi judulnya, sekarang tersedia lewat HDPlay4u.',
         );
       } else {
         throw ProviderException.notFound(provider);
@@ -1385,9 +1374,7 @@ class RealCatalogService implements CatalogService {
       if (_pusatFilm == null) throw ProviderException.notFound(provider);
       final List<Release> releases;
       try {
-        releases = await _pusatFilm
-            .streams(subjectId)
-            .timeout(providerTimeout);
+        releases = await _pusatFilm.streams(subjectId).timeout(providerTimeout);
       } on ProviderException catch (e) {
         await _recordError(provider, e.userMessage);
         rethrow;
@@ -1440,8 +1427,7 @@ class RealCatalogService implements CatalogService {
         .toList();
     if (expiries.isNotEmpty) {
       final soonest = expiries.reduce((a, b) => a < b ? a : b);
-      final remaining =
-          soonest - DateTime.now().millisecondsSinceEpoch;
+      final remaining = soonest - DateTime.now().millisecondsSinceEpoch;
       ttl = Duration(
         milliseconds: remaining.clamp(
           const Duration(minutes: 1).inMilliseconds,
@@ -1499,10 +1485,7 @@ class RealCatalogService implements CatalogService {
 
     // Saudara dub dari detail yang sudah ter-cache (tanpa request baru).
     final siblingIds = <String>[];
-    final detailsRaw = await _readCache(
-      'details',
-      '$provider|$subjectId|',
-    );
+    final detailsRaw = await _readCache('details', '$provider|$subjectId|');
     if (detailsRaw != null) {
       final details = _decodeObject(detailsRaw, titleDetailsFromJson);
       if (details != null) {
@@ -1576,7 +1559,7 @@ class RealCatalogService implements CatalogService {
     }
 
     try {
-      final cleanQuery = cleanMovieboxTitle(effectiveTitle);
+      final cleanQuery = subtitleSearchQuery(effectiveTitle);
       if (cleanQuery.isEmpty) return const [];
       final candidates = await _movieBox
           .search(cleanQuery)
@@ -1585,7 +1568,7 @@ class RealCatalogService implements CatalogService {
         provider: 'hdplay4u',
         subjectId: subjectId,
         mediaType: se > 0 ? MediaType.series : MediaType.movie,
-        title: effectiveTitle,
+        title: cleanDisplayTitle(effectiveTitle),
         releaseYear: effectiveYear,
       );
       final match = _findMatchingTitle(target, candidates);
@@ -1636,7 +1619,7 @@ class RealCatalogService implements CatalogService {
     try {
       return await subSource
           .searchSubtitles(
-            title: query.trim(),
+            title: subtitleSearchQuery(query),
             releaseYear: releaseYear,
             season: season,
             episode: episode,
@@ -1773,9 +1756,7 @@ class RealCatalogService implements CatalogService {
     }
 
     // MovieBox: mirror pertama sudah URL final (manifest DASH / MP4).
-    final mirror = release.mirrors.isEmpty
-        ? null
-        : release.mirrors.first;
+    final mirror = release.mirrors.isEmpty ? null : release.mirrors.first;
     if (mirror == null || mirror.resolverUrl.isEmpty) {
       throw const ProviderException(
         providerKey: 'moviebox',
@@ -1801,8 +1782,7 @@ class RealCatalogService implements CatalogService {
     return Title(
       provider: release.provider,
       subjectId: '',
-      mediaType:
-          release.seasonNumber != null || release.episodeNumber != null
+      mediaType: release.seasonNumber != null || release.episodeNumber != null
           ? MediaType.series
           : MediaType.movie,
       title: cleanMovieboxTitle(release.filename),
@@ -1816,8 +1796,7 @@ class RealCatalogService implements CatalogService {
       final row =
           await (_db.select(_db.titles)..where(
                 (t) =>
-                    t.provider.equals(provider) &
-                    t.subjectId.equals(subjectId),
+                    t.provider.equals(provider) & t.subjectId.equals(subjectId),
               ))
               .getSingleOrNull();
       return row?.id;
@@ -2057,17 +2036,11 @@ class RealCatalogService implements CatalogService {
                 (rawJson['release_date'] as String?) ??
                     (rawJson['first_air_date'] as String?),
               ),
-              voteAverage: Value(
-                (rawJson['vote_average'] as num?)?.toDouble(),
-              ),
-              genres: Value(
-                genres is List ? jsonEncode(genres) : null,
-              ),
+              voteAverage: Value((rawJson['vote_average'] as num?)?.toDouble()),
+              genres: Value(genres is List ? jsonEncode(genres) : null),
               rawJson: Value(jsonEncode(rawJson)),
               fetchedAt: now,
-              expiresAt: Value(
-                now + const Duration(days: 30).inMilliseconds,
-              ),
+              expiresAt: Value(now + const Duration(days: 30).inMilliseconds),
               createdAt: now,
               updatedAt: now,
             ),

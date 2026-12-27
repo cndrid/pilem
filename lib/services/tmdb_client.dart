@@ -34,19 +34,17 @@ class TmdbEnrichment {
 }
 
 class TmdbClient {
-  TmdbClient({
-    Dio? dio,
-    Future<String?> Function()? apiKeyProvider,
-  }) : _dio =
-            dio ??
-            Dio(
-              BaseOptions(
-                baseUrl: 'https://api.themoviedb.org/3',
-                connectTimeout: const Duration(seconds: 3),
-                receiveTimeout: const Duration(seconds: 12),
-              ),
+  TmdbClient({Dio? dio, Future<String?> Function()? apiKeyProvider})
+    : _dio =
+          dio ??
+          Dio(
+            BaseOptions(
+              baseUrl: 'https://api.themoviedb.org/3',
+              connectTimeout: const Duration(seconds: 3),
+              receiveTimeout: const Duration(seconds: 12),
             ),
-       _apiKeyProvider = apiKeyProvider;
+          ),
+      _apiKeyProvider = apiKeyProvider;
 
   final Dio _dio;
   final Future<String?> Function()? _apiKeyProvider;
@@ -94,8 +92,7 @@ class TmdbClient {
       first ??= map;
       if (year != null) {
         final dateStr =
-            map['release_date'] as String? ??
-            map['first_air_date'] as String?;
+            map['release_date'] as String? ?? map['first_air_date'] as String?;
         final resultYear = dateStr == null
             ? null
             : int.tryParse(extractYear(dateStr));
@@ -138,7 +135,7 @@ class TmdbClient {
       }
       final title = details.title;
       final isSeries = title.mediaType == MediaType.series;
-      final cleanTitle = cleanMovieboxTitle(title.title);
+      final cleanTitle = subtitleSearchQuery(title.title);
       final best = await _searchBest(
         title: cleanTitle,
         year: title.releaseYear,
@@ -169,23 +166,111 @@ class TmdbClient {
     }
   }
 
+  final Map<String, Title> _imageCache = {};
+
+  static bool _isTmdbImage(String? url) =>
+      url != null && url.contains('image.tmdb.org');
+
+  /// Ganti poster/backdrop judul dengan gambar TMDB (w500/w1280) bila
+  /// cocok judul+tahun+tipe. Tanpa kunci TMDB / tanpa cocok / gagal
+  /// jaringan: judul dikembalikan apa adanya. Hasil di-cache per sesi.
+  Future<Title> enrichTitleImages(Title title) async {
+    if (_isTmdbImage(title.posterUrl) && _isTmdbImage(title.backdropUrl)) {
+      return title;
+    }
+    final cacheKey =
+        '${title.mediaType.name}|${subtitleSearchQuery(title.title).toLowerCase()}|${title.releaseYear ?? ''}';
+    final cached = _imageCache[cacheKey];
+    if (cached != null) {
+      return Title(
+        provider: title.provider,
+        subjectId: title.subjectId,
+        mediaType: title.mediaType,
+        title: title.title,
+        originalTitle: title.originalTitle,
+        releaseYear: title.releaseYear,
+        overview: title.overview,
+        posterUrl: cached.posterUrl ?? title.posterUrl,
+        backdropUrl: cached.backdropUrl ?? title.backdropUrl,
+        imdbRating: title.imdbRating,
+        durationSeconds: title.durationSeconds,
+        genres: title.genres,
+        qualityBadges: title.qualityBadges,
+        tmdbId: title.tmdbId ?? cached.tmdbId,
+        seasonCount: title.seasonCount,
+        country: title.country,
+      );
+    }
+    try {
+      final best = await _searchBest(
+        title: subtitleSearchQuery(title.title),
+        year: title.releaseYear,
+        isSeries: title.mediaType == MediaType.series,
+      );
+      if (best == null) return title;
+      final posterPath = best['poster_path'] as String?;
+      final backdropPath = best['backdrop_path'] as String?;
+      final enriched = Title(
+        provider: title.provider,
+        subjectId: title.subjectId,
+        mediaType: title.mediaType,
+        title: title.title,
+        originalTitle: title.originalTitle,
+        releaseYear: title.releaseYear,
+        overview: title.overview,
+        posterUrl: posterPath != null && posterPath.isNotEmpty
+            ? 'https://image.tmdb.org/t/p/w500$posterPath'
+            : title.posterUrl,
+        backdropUrl: backdropPath != null && backdropPath.isNotEmpty
+            ? 'https://image.tmdb.org/t/p/w1280$backdropPath'
+            : title.backdropUrl,
+        imdbRating: title.imdbRating,
+        durationSeconds: title.durationSeconds,
+        genres: title.genres,
+        qualityBadges: title.qualityBadges,
+        tmdbId: best['id'] is num ? (best['id'] as num).toInt() : title.tmdbId,
+        seasonCount: title.seasonCount,
+        country: title.country,
+      );
+      _imageCache[cacheKey] = enriched;
+      return enriched;
+    } catch (_) {
+      return title;
+    }
+  }
+
+  /// Enrich daftar judul (maks [limit] pertama) paralel dengan batas
+  /// waktu keseluruhan; sisanya apa adanya agar paint pertama cepat.
+  Future<List<Title>> enrichTitlesImages(
+    List<Title> titles, {
+    int limit = 24,
+  }) async {
+    if (titles.isEmpty) return titles;
+    final head = titles.take(limit).toList();
+    try {
+      final enriched = await Future.wait(head.map(enrichTitleImages))
+          .timeout(const Duration(seconds: 4));
+      return [...enriched, ...titles.skip(limit)];
+    } catch (_) {
+      return titles;
+    }
+  }
+
   TitleDetails _merge(
     TitleDetails details,
     Map<String, dynamic> tmdb,
     bool isSeries,
   ) {
     final title = details.title;
-    String? posterUrl = title.posterUrl;
+    // Poster/backdrop TMDB diprioritaskan: poster provider sering error.
     final posterPath = tmdb['poster_path'] as String?;
-    if ((posterUrl == null || posterUrl.isEmpty) && posterPath != null) {
-      posterUrl = 'https://image.tmdb.org/t/p/w500$posterPath';
-    }
-    String? backdropUrl = title.backdropUrl;
+    String? posterUrl = posterPath != null && posterPath.isNotEmpty
+        ? 'https://image.tmdb.org/t/p/w500$posterPath'
+        : title.posterUrl;
     final backdropPath = tmdb['backdrop_path'] as String?;
-    if ((backdropUrl == null || backdropUrl.isEmpty) &&
-        backdropPath != null) {
-      backdropUrl = 'https://image.tmdb.org/t/p/w1280$backdropPath';
-    }
+    String? backdropUrl = backdropPath != null && backdropPath.isNotEmpty
+        ? 'https://image.tmdb.org/t/p/w1280$backdropPath'
+        : title.backdropUrl;
     final overview = title.overview?.isNotEmpty == true
         ? title.overview
         : (tmdb['overview'] as String?);

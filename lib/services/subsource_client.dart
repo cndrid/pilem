@@ -78,7 +78,7 @@ int? extractSeasonFromTitle(String text) {
 }
 
 String _stripSeasonFromQuery(String title) {
-  var q = cleanMovieboxTitle(title);
+  var q = subtitleSearchQuery(title);
   q = q
       .replaceAll(
         RegExp(r'\s*\b(?:season|musim)\s*\d{1,2}\b', caseSensitive: false),
@@ -92,7 +92,7 @@ String _stripSeasonFromQuery(String title) {
       .replaceAll(RegExp(r'\s*[-:]+\s*$'), '')
       .replaceAll(RegExp(r'\s+'), ' ')
       .trim();
-  return q.isEmpty ? cleanMovieboxTitle(title) : q;
+  return q.isEmpty ? subtitleSearchQuery(title) : q;
 }
 
 /// Evaluasi kecocokan teks rilis / nama file terhadap [season] & [episode].
@@ -398,9 +398,13 @@ class SubSourceClient {
   }) async {
     final key = await _resolveApiKey();
 
-    final effectiveSeason =
-        extractSeasonFromTitle(title) ??
-        (season != null && season > 0 ? season : null);
+    // Season dari episode terpilih menang bila > 1; season 1 adalah
+    // default Samehadaku sehingga penanda season di judul (mis.
+    // "Tokyo Revengers Season 3") tetap dihormati.
+    final effectiveSeason = (season != null && season > 1)
+        ? season
+        : extractSeasonFromTitle(title) ??
+              (season != null && season > 0 ? season : null);
     final query = _stripSeasonFromQuery(title);
     if (query.isEmpty) return const [];
 

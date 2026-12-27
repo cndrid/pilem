@@ -299,7 +299,7 @@ String _cleanListingTitle(String raw) {
     RegExp(r'\s*[-–|]\s*PusatFilm\d*.*$', caseSensitive: false),
     '',
   );
-  return title.trim();
+  return cleanDisplayTitle(title.trim());
 }
 
 String? _metaContent(String html, String propertyOrName) {
@@ -456,6 +456,7 @@ List<Title> parsePusatFilmListingHtml(
         subjectId: slug,
         mediaType: MediaType.movie,
         title: titleText,
+        originalTitle: rawTitle.trim() == titleText ? null : rawTitle.trim(),
         releaseYear: year,
         posterUrl: posterUrl,
       );
@@ -622,6 +623,10 @@ PusatFilmDetailsParsed parsePusatFilmDetailsHtml(
       subjectId: normalizedSlug,
       mediaType: MediaType.movie,
       title: displayTitle,
+      originalTitle:
+          rawTitle == null || rawTitle.trim() == displayTitle
+              ? null
+              : rawTitle.trim(),
       releaseYear: year,
       overview: overview,
       posterUrl: posterUrl,

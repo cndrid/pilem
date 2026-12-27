@@ -118,12 +118,71 @@ int? maxHeightForQuality(ReleaseQuality quality) {
 // Pembersih judul MovieBox (§1.4)
 // ---------------------------------------------------------------------------
 
-/// Bersihkan judul mentah MovieBox dari tag `[Dub]`, `(Director's Cut)`,
-/// akhiran bahasa/dub, `S01`/`Season 2`, dan akhiran resolusi.
-/// Tahun dalam kurung dipertahankan (`"Inception (2010)"` tetap).
+/// Bersihkan judul mentah provider dari tag `[Dub]`, `(Director's Cut)`,
+/// penanda season/episode (`S01 - EP01 …`, `S01E01`, `Season 1 Episode 1`,
+/// `Episode 1 …`), akhiran subtitle (`Subtitle Indonesia`, `Sub Indo`),
+/// tag kualitas/sumber (`720p`, `WEB-DL`, `HDRip`, …), akhiran
+/// bahasa/dub, dan akhiran resolusi. Tahun dalam kurung dipertahankan
+/// (`"Inception (2010)"` tetap); judul sah berangka/titik dua seperti
+/// `"Dexter: Resurrection"`, `"1917"`, `"Se7en"` tidak diubah.
 String cleanMovieboxTitle(String rawTitle) {
   var title = rawTitle.trim();
   if (title.isEmpty) return '';
+
+  // 0. Rapikan spasi + buang awalan "#" (judul anime ala Samehadaku).
+  title = title.replaceAll(RegExp(r'\s+'), ' ');
+  title = title.replaceFirst(RegExp(r'^#+\s*'), '');
+
+  // 0a. Buang ekor penanda season/episode beserta judul episodenya,
+  // mis. "VisionQuest S01 - EP01 No Strings" -> "VisionQuest",
+  // "Dexter: Resurrection S01E01" -> "Dexter: Resurrection".
+  final episodeTailPatterns = <RegExp>[
+    RegExp(
+      r'\s*[-–—|:]\s*(?:s\d{1,2}\b|(?:season|musim)\s*\d{1,2}\b|(?:episodes?|eps?|ep)\.?\s*\d{1,3}\b).*$',
+      caseSensitive: false,
+    ),
+    RegExp(
+      r'\s+(?:s\d{1,2}[\s._-]*(?:e|ep\.?)[\s._-]*\d{1,3}|\d{1,2}x\d{1,3})\b.*$',
+      caseSensitive: false,
+    ),
+    RegExp(
+      r'\s+(?:season|musim)\s*\d{1,2}\b.*$',
+      caseSensitive: false,
+    ),
+    RegExp(
+      r'\s+(?:episodes?|eps?|ep)\.?\s*\d{1,3}\b.*$',
+      caseSensitive: false,
+    ),
+    RegExp(r'\s+e\d{1,3}\b.*$', caseSensitive: false),
+  ];
+  for (final pattern in episodeTailPatterns) {
+    final stripped = title.replaceFirst(pattern, '').trim();
+    if (stripped.isNotEmpty) title = stripped;
+  }
+
+  // 0b. Buang akhiran subtitle, mis. "Judul Sub Indo".
+  title = title
+      .replaceFirst(
+        RegExp(
+          r'\s*[-–—|:]?\s*(?:subtitle|sub)\s+(?:indonesia|indo|english|inggris)\b.*$',
+          caseSensitive: false,
+        ),
+        '',
+      )
+      .trim();
+
+  // 0c. Buang tag kualitas/sumber/codec di ekor, berulang
+  // ("Judul 2026 1080p WEB-DL x264" -> "Judul 2026").
+  final qualityTail = RegExp(
+    r'[\s._\-–—|(\[]+(?:\d{3,4}p|4k|uhd|web[\s._-]?dl|webrip|hdrip|bluray|blu[\s._-]?ray|brrip|dvdrip|hdtv|x26[45]|h\.?26[45]|hevc|aac|multi|dubbed|dub|complete|ongoing)[\s._\-–—|)\]]*$',
+    caseSensitive: false,
+  );
+  var previous = '';
+  while (previous != title) {
+    previous = title;
+    final stripped = title.replaceFirst(qualityTail, '').trim();
+    if (stripped.isNotEmpty) title = stripped;
+  }
 
   // 1. Buang tag di depan dalam kurung siku, berulang.
   while (title.startsWith('[')) {
@@ -226,6 +285,22 @@ String cleanMovieboxTitle(String rawTitle) {
   }
   cleaned = cleaned.trim();
   return cleaned.isEmpty ? rawTitle.trim() : cleaned;
+}
+
+/// Judul tampil bersih untuk semua provider (alias [cleanMovieboxTitle],
+/// yang kini menangani pola kotor semua provider, bukan MovieBox saja).
+String cleanDisplayTitle(String rawTitle) => cleanMovieboxTitle(rawTitle);
+
+/// Kueri pencarian subtitle/TMDB dari judul mentah: judul bersih tanpa
+/// tahun dalam kurung (`"Inception (2010)"` -> `"Inception"`), karena
+/// tahun dikirim terpisah sebagai parameter.
+String subtitleSearchQuery(String rawTitle) {
+  var q = cleanMovieboxTitle(rawTitle);
+  q = q
+      .replaceFirst(RegExp(r'\s*\((?:19|20)\d{2}\)\s*$'), '')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+  return q.isEmpty ? cleanMovieboxTitle(rawTitle) : q;
 }
 
 // ---------------------------------------------------------------------------
