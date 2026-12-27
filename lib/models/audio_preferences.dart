@@ -7,7 +7,7 @@ import '../data/repositories.dart';
 /// Kunci penyimpanan bahasa audio default di tabel `settings`.
 const String preferredAudioLanguageSettingKey = 'preferred_audio_language';
 
-/// Bahasa audio default (Inggris — menghindari dub Hindi bawaan 4KHDHub).
+/// Bahasa audio default (Inggris — menghindari dub Hindi bawaan HDPlay4u).
 const String defaultPreferredAudioLanguage = 'en';
 
 /// Satu pilihan preferensi bahasa audio default.
@@ -29,7 +29,7 @@ const List<AudioLanguageOption> audioLanguageOptions = [
     code: 'en',
     label: 'Inggris (English)',
     description:
-        'Prioritaskan audio Inggris pada video multi-audio (hindari dub Hindi di 4KHDHub).',
+        'Prioritaskan audio Inggris pada video multi-audio (hindari dub Hindi di HDPlay4u).',
   ),
   AudioLanguageOption(
     code: 'non_hindi',

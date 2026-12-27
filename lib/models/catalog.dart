@@ -1,7 +1,7 @@
 /// Model katalog internal Pilem + kontrak layanan [CatalogService].
 ///
 /// Model-model ini adalah hasil normalisasi dari semua provider (M0:
-/// MovieBox + 4KHDHub). UI tidak pernah memakai respons mentah provider —
+/// MovieBox + HDPlay4u). UI tidak pernah memakai respons mentah provider —
 /// selalu lewat model di file ini. **Jangan ubah nama kelas/field** tanpa
 /// koordinasi dengan semua worker: file ini dipakai worker provider, UI,
 /// pemutar, dan unduhan.
@@ -56,7 +56,7 @@ class Title {
     this.country,
   });
 
-  /// Kunci provider sumber, mis. 'moviebox' atau '4khdhub'.
+  /// Kunci provider sumber, mis. 'moviebox' atau 'hdplay4u'.
   final String provider;
 
   /// Id judul di provider (string).
