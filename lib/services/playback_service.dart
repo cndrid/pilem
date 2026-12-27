@@ -101,8 +101,11 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
           : '${48 * 1024 * 1024}',
       'cache-pause-initial': 'yes',
       'cache-pause-wait': '2',
-      'stream-lavf-o':
-          'reconnect=1,reconnect_streamed=1,reconnect_at_eof=1,reconnect_delay_max=5',
+      // JANGAN pasang `reconnect_at_eof=1`: pada stream HLS (HDPlay4u)
+      // setiap playlist varian dan segmen berakhir dengan EOF normal;
+      // reconnect_at_eof=1 memaksa FFmpeg retry 0s/1s/3s di tiap file
+      // sehingga pemutaran macet buffering.
+      'stream-lavf-o': 'reconnect=1,reconnect_streamed=1,reconnect_delay_max=5',
     };
     for (final entry in props.entries) {
       unawaited(

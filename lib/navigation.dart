@@ -107,3 +107,18 @@ final searchMediaTypeFilterProvider =
     NotifierProvider<SearchMediaTypeFilterNotifier, MediaType?>(
       SearchMediaTypeFilterNotifier.new,
     );
+
+class CollectionSelectionNotifier extends Notifier<CatalogCollection?> {
+  @override
+  CatalogCollection? build() => null;
+
+  void open(CatalogCollection collection) => state = collection;
+
+  void clear() => state = null;
+}
+
+/// Katalog penuh ("Lihat semua") yang sedang dibuka (null = tidak terbuka).
+final collectionSelectionProvider =
+    NotifierProvider<CollectionSelectionNotifier, CatalogCollection?>(
+      CollectionSelectionNotifier.new,
+    );

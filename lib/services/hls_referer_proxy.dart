@@ -69,19 +69,26 @@ class HlsRefererProxy {
 
   /// Hormati proxy dari environment bila ada (mis. sandbox pengujian);
   /// di perangkat pengguna tidak ada env proxy sehingga koneksi direct.
-  static HttpClient _defaultClient() =>
-      HttpClient()..findProxy = HttpClient.findProxyFromEnvironment;
+  static HttpClient _defaultClient() => HttpClient()
+    ..findProxy = HttpClient.findProxyFromEnvironment
+    ..connectionTimeout = const Duration(seconds: 12)
+    ..idleTimeout = const Duration(seconds: 20)
+    ..maxConnectionsPerHost = 8;
 
   static const int _maxSessions = 16;
   static const int _maxPlaylistBytes = 8 * 1024 * 1024;
+  static final RegExp _fullStartRangePattern = RegExp(r'^bytes=0-\s*$');
 
   final HttpClient Function() _clientFactory;
+  HttpClient? _sharedClient;
   HttpServer? _server;
   Future<HttpServer>? _binding;
   int _nextId = 1;
 
   final LinkedHashMap<String, _HlsSession> _sessions =
       LinkedHashMap<String, _HlsSession>();
+
+  HttpClient _ensureClient() => _sharedClient ??= _clientFactory();
 
   Future<HttpServer> _ensureServer() async {
     final existing = _server;
@@ -118,7 +125,7 @@ class HlsRefererProxy {
   Future<void> _handleRequest(HttpRequest req) async {
     final res = req.response;
     res.bufferOutput = false;
-    final client = _clientFactory();
+    final client = _ensureClient();
     try {
       final match = RegExp(
         r'^/hls/(\d+)/([A-Za-z0-9_-]+)$',
@@ -151,18 +158,29 @@ class HlsRefererProxy {
       for (final entry in session.headers.entries) {
         upstreamReq.headers.set(entry.key, entry.value);
       }
-      final range = req.headers.value(HttpHeaders.rangeHeader);
-      if (range != null && range.isNotEmpty) {
+      // Minta respons tanpa gzip dari upstream agar Content-Length asli
+      // selalu tersedia (Cloudflare sering menggzip segmen ber-ekstensi palsu
+      // .css/.html/.js menjadi chunked tanpa Content-Length, membuat FFmpeg
+      // mengira EOF adalah putus koneksi lalu mengirim Range 416).
+      upstreamReq.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+      // FFmpeg/libmpv selalu mengirim `Range: bytes=0-` untuk probe awal
+      // maupun playlist HLS. Jangan teruskan `bytes=0-` sebagai partial range
+      // agar playlist selalu terbaca utuh (200 OK) dan tetap ditulis ulang;
+      // hanya teruskan byte-range spesifik (mis. seek atau sub-range segmen).
+      final range = req.headers.value(HttpHeaders.rangeHeader)?.trim();
+      final isFullStartRange =
+          range == null ||
+          range.isEmpty ||
+          _fullStartRangePattern.hasMatch(range);
+      if (!isFullStartRange) {
         upstreamReq.headers.set(HttpHeaders.rangeHeader, range);
       }
       final upstreamRes = await upstreamReq.close();
 
-      // URL final setelah redirect = basis URI relatif playlist.
+      // URL final setelah rantai redirect = basis URI relatif playlist.
       var finalUrl = upstream;
-      if (upstreamRes.redirects.isNotEmpty) {
-        finalUrl = upstream.resolve(
-          upstreamRes.redirects.last.location.toString(),
-        );
+      for (final redirect in upstreamRes.redirects) {
+        finalUrl = finalUrl.resolve(redirect.location.toString());
       }
 
       res.statusCode = upstreamRes.statusCode;
@@ -177,10 +195,18 @@ class HlsRefererProxy {
       if (req.method == 'HEAD' ||
           upstreamRes.statusCode < 200 ||
           upstreamRes.statusCode >= 300) {
-        if (upstreamRes.contentLength >= 0) {
-          res.contentLength = upstreamRes.contentLength;
+        if (req.method == 'HEAD') {
+          if (upstreamRes.contentLength >= 0) {
+            res.contentLength = upstreamRes.contentLength;
+          }
+          await upstreamRes.drain<void>();
+        } else {
+          // Jangan tulis Content-Length upstream jika body-nya di-drain;
+          // kirim Content-Length: 0 agar klien (FFmpeg/mpv) tidak menggantung
+          // menunggu byte body error yang tidak pernah dikirim.
+          res.contentLength = 0;
+          await upstreamRes.drain<void>();
         }
-        await upstreamRes.drain<void>();
         await res.close();
         return;
       }
@@ -188,70 +214,94 @@ class HlsRefererProxy {
       // Intip awal body: playlist (#EXTM3U) ditulis ulang URI-nya,
       // sisanya (segmen TS/fMP4, kunci, subtitle) dialirkan apa adanya.
       final iterator = StreamIterator<List<int>>(upstreamRes);
-      List<int>? firstChunk;
-      if (await iterator.moveNext()) {
-        firstChunk = iterator.current;
-      }
-      final head = firstChunk == null
-          ? ''
-          : latin1.decode(
-              firstChunk.take(64).toList(),
-              allowInvalid: true,
-            );
-      final isPlaylist =
-          range == null && head.trimLeft().startsWith('#EXTM3U');
-
-      if (isPlaylist) {
-        final bytes = <int>[...?firstChunk];
-        while (await iterator.moveNext()) {
-          bytes.addAll(iterator.current);
-          if (bytes.length > _maxPlaylistBytes) break;
+      try {
+        List<int>? firstChunk;
+        if (await iterator.moveNext()) {
+          firstChunk = iterator.current;
         }
-        final body = utf8.decode(bytes, allowMalformed: true);
-        final port = _server!.port;
-        final rewritten = rewriteHlsPlaylist(
-          body,
-          finalUrl,
-          (uri) => _proxyUrl(port, sessionId, uri),
-        );
-        final out = utf8.encode(rewritten);
-        res.headers.contentType = ContentType(
-          'application',
-          'vnd.apple.mpegurl',
-          charset: 'utf-8',
-        );
-        res.contentLength = out.length;
-        res.add(out);
-        await res.close();
-        return;
-      }
+        final head = firstChunk == null
+            ? ''
+            : latin1.decode(
+                firstChunk.take(64).toList(),
+                allowInvalid: true,
+              );
+        final trimmedHead = head.trimLeft();
+        final isPlaylist = isFullStartRange && trimmedHead.startsWith('#EXTM3U');
 
-      res.headers.contentType = ContentType('video', 'mp2t');
-      if (upstreamRes.contentLength >= 0) {
-        res.contentLength = upstreamRes.contentLength;
+        if (isPlaylist) {
+          final bytes = <int>[...?firstChunk];
+          while (await iterator.moveNext()) {
+            bytes.addAll(iterator.current);
+            if (bytes.length > _maxPlaylistBytes) break;
+          }
+          final body = utf8.decode(bytes, allowMalformed: true);
+          final port = _server!.port;
+          final rewritten = rewriteHlsPlaylist(
+            body,
+            finalUrl,
+            (uri) => _proxyUrl(port, sessionId, uri),
+          );
+          final out = utf8.encode(rewritten);
+          // Panjang playlist berubah setelah ditulis ulang: wajib 200 OK tanpa
+          // Content-Range lama agar FFmpeg/mpv tidak memotong playlist.
+          res.statusCode = HttpStatus.ok;
+          res.headers.removeAll(HttpHeaders.contentRangeHeader);
+          res.headers.contentType = ContentType(
+            'application',
+            'vnd.apple.mpegurl',
+            charset: 'utf-8',
+          );
+          res.contentLength = out.length;
+          res.add(out);
+          await res.close();
+          return;
+        }
+
+        if (trimmedHead.startsWith('WEBVTT')) {
+          // Buffer subtitle WebVTT utuh agar Content-Length selalu pasti
+          // (walaupun upstream mengirim chunked) sehingga FFmpeg tidak
+          // mencoba reconnect di EOF.
+          final vttBytes = <int>[...?firstChunk];
+          while (await iterator.moveNext()) {
+            vttBytes.addAll(iterator.current);
+            if (vttBytes.length > _maxPlaylistBytes) break;
+          }
+          res.statusCode = HttpStatus.ok;
+          res.headers.removeAll(HttpHeaders.contentRangeHeader);
+          res.headers.contentType = ContentType('text', 'vtt', charset: 'utf-8');
+          res.contentLength = vttBytes.length;
+          res.add(vttBytes);
+          await res.close();
+          return;
+        }
+
+        res.headers.contentType = ContentType('video', 'mp2t');
+        if (upstreamRes.contentLength >= 0) {
+          res.contentLength = upstreamRes.contentLength;
+        }
+        if (firstChunk != null && firstChunk.isNotEmpty) {
+          res.add(firstChunk);
+        }
+        while (await iterator.moveNext()) {
+          res.add(iterator.current);
+        }
+        await res.close();
+      } finally {
+        unawaited(iterator.cancel());
       }
-      if (firstChunk != null && firstChunk.isNotEmpty) {
-        res.add(firstChunk);
-        await res.flush();
-      }
-      while (await iterator.moveNext()) {
-        res.add(iterator.current);
-        await res.flush();
-      }
-      await res.close();
     } catch (_) {
       try {
         res.statusCode = HttpStatus.badGateway;
         await res.close();
       } catch (_) {}
-    } finally {
-      client.close(force: true);
     }
   }
 
   /// Tutup server proxy dan bersihkan sesi.
   Future<void> close() async {
     _sessions.clear();
+    _sharedClient?.close(force: true);
+    _sharedClient = null;
     final srv = _server ?? await _binding;
     _server = null;
     _binding = null;

@@ -273,7 +273,7 @@ void main() {
   });
 
   group('Perpustakaan (LibraryScreen)', () {
-    testWidgets('menampilkan Lanjut Nonton, Watchlist Saya, Unduhan & Riwayat', (
+    testWidgets('menampilkan kapsul Lanjut Nonton, Watchlist & Unduhan serta keadaan kosong', (
       tester,
     ) async {
       await seedHistory();
@@ -290,12 +290,19 @@ void main() {
 
       expect(find.text('Perpustakaan'), findsOneWidget);
       expect(find.text('Lanjut Nonton'), findsOneWidget);
-      expect(find.text('Watchlist Saya'), findsOneWidget);
+      expect(find.text('Watchlist'), findsOneWidget);
       expect(find.text('Unduhan'), findsOneWidget);
-      expect(find.text('Riwayat'), findsOneWidget);
-      expect(find.text('Favorit Satu'), findsOneWidget);
       expect(find.text('Film Lanjut'), findsWidgets);
       expect(find.text('Film Selesai'), findsWidgets);
+
+      await tester.tap(find.text('Watchlist'));
+      await tester.pumpAndSettle();
+      expect(find.text('Favorit Satu'), findsOneWidget);
+
+      await tester.tap(find.text('Unduhan'));
+      await tester.pumpAndSettle();
+      expect(find.text('Belum ada unduhan'), findsOneWidget);
+      expect(find.text('Jelajahi Beranda'), findsOneWidget);
     });
   });
 
@@ -321,11 +328,14 @@ void main() {
     ) async {
       await pumpScreen(tester, SettingsScreen(checkForUpdates: neverCalled));
 
+      expect(find.byKey(const ValueKey('about-pilem-tile')), findsOneWidget);
+      expect(find.text('Pilem'), findsOneWidget);
+      expect(
+        find.textContaining('Versi $pilemCurrentVersion'),
+        findsOneWidget,
+      );
       expect(find.text('UNDUHAN'), findsOneWidget);
       expect(find.text('TAMPILAN & LAINNYA'), findsOneWidget);
-      expect(find.text('TENTANG'), findsOneWidget);
-      expect(find.text('Tentang Pilem'), findsOneWidget);
-      expect(find.text('Versi $pilemCurrentVersion'), findsOneWidget);
       // Revisi pengguna: sembunyikan petunjuk "ketuk 7x untuk pengaturan lanjutan".
       expect(find.textContaining('ketuk 7x'), findsNothing);
       expect(find.text('PENGATURAN LANJUTAN'), findsNothing);

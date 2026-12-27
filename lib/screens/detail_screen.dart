@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart' hide Title;
@@ -12,6 +13,7 @@ import '../models/catalog.dart';
 import '../navigation.dart';
 import '../services/provider_helpers.dart';
 import '../utils/platform_info.dart';
+import '../widgets/pilem_glass.dart';
 import '../widgets/poster_card.dart';
 
 /// Detail Judul Pilem (`design.md`):
@@ -69,8 +71,12 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
   Release? _selectedRelease;
 
   List<Title> _similarTitles = [];
+  bool _similarLoading = true;
   bool _isFavorite = false;
   bool _busy = false;
+  bool _synopsisExpanded = false;
+  Color? _ambientTint;
+  String? _tintedImageUrl;
   _DetailTab _activeTab = _DetailTab.detail;
 
   /// Progres tonton per episode: "$season:$episode" -> rasio 0.0–1.0.
@@ -101,7 +107,23 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
     _loadFavorite();
     _loadEpisodeProgress();
     _loadDetails(null);
-    unawaited(_loadSimilar());
+    _scheduleTintExtraction(widget.title);
+  }
+
+  void _scheduleTintExtraction(Title title) {
+    final url = (title.backdropUrl != null && title.backdropUrl!.isNotEmpty)
+        ? title.backdropUrl
+        : title.posterUrl;
+    if (url == null || url.isEmpty || url == _tintedImageUrl) return;
+    _tintedImageUrl = url;
+    unawaited(() async {
+      final headers = pilemImageHeaders(url, provider: title.provider);
+      final tint = await extractDominantTint(
+        NetworkImage(url, headers: headers),
+      );
+      if (!mounted || tint == null) return;
+      setState(() => _ambientTint = tint);
+    }());
   }
 
   Future<void> _loadFavorite() async {
@@ -134,31 +156,19 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
   }
 
   Future<void> _loadSimilar() async {
+    if (mounted) setState(() => _similarLoading = true);
     try {
       final catalog = ref.read(catalogServiceProvider);
-      final feed = await catalog.browse(BrowsePreset.trending);
+      final target = _title;
+      final similar = await catalog.getSimilarTitles(target, limit: 10);
       if (!mounted) return;
-      final targetGenres = _title.genres.map((g) => g.toLowerCase()).toSet();
-      final filtered = feed.where((t) {
-        if (t.provider == widget.title.provider &&
-            t.subjectId == widget.title.subjectId) {
-          return false;
-        }
-        if (targetGenres.isNotEmpty &&
-            t.genres.any((g) => targetGenres.contains(g.toLowerCase()))) {
-          return true;
-        }
-        return t.mediaType == widget.title.mediaType;
-      }).take(6).toList();
       setState(() {
-        _similarTitles = filtered.isNotEmpty
-            ? filtered
-            : feed
-                .where((t) => t.subjectId != widget.title.subjectId)
-                .take(6)
-                .toList();
+        _similarTitles = similar;
+        _similarLoading = false;
       });
-    } catch (_) {}
+    } catch (_) {
+      if (mounted) setState(() => _similarLoading = false);
+    }
   }
 
   Future<void> _loadDetails(String? audioId) async {
@@ -213,6 +223,8 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
         _selectedEpisode = firstEpisode;
         _activeTab = hasSeries ? _DetailTab.episode : _DetailTab.detail;
       });
+      _scheduleTintExtraction(details.title);
+      unawaited(_loadSimilar());
       await _loadStreams();
     } on ProviderException catch (e) {
       if (!mounted) return;
@@ -220,12 +232,14 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
         _detailsLoading = false;
         _detailsError = e.userMessage;
       });
+      unawaited(_loadSimilar());
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _detailsLoading = false;
         _detailsError = 'Detail belum bisa dimuat. Coba lagi sebentar lagi.';
       });
+      unawaited(_loadSimilar());
     }
   }
 
@@ -727,12 +741,37 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
           const SizedBox(height: 18),
           Text(
             title.overview!.trim(),
+            maxLines: _synopsisExpanded ? null : 3,
+            overflow: _synopsisExpanded
+                ? TextOverflow.visible
+                : TextOverflow.ellipsis,
             style: const TextStyle(
               fontSize: 14.5,
-              height: 1.65,
-              color: Color(0xFFC9DCD2),
+              height: 1.62,
+              color: Color(0xFFC4D8CD),
             ),
           ),
+          if (title.overview!.trim().length > 155)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                onPressed: () =>
+                    setState(() => _synopsisExpanded = !_synopsisExpanded),
+                style: TextButton.styleFrom(
+                  foregroundColor: PilemColors.accent,
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  minimumSize: const Size(0, 28),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                child: Text(
+                  _synopsisExpanded ? 'Ringkas' : 'Selengkapnya',
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ),
         ],
         const SizedBox(height: 22),
         // Tab bar: Episode / Detail & Pemeran / Mirip Ini
@@ -765,160 +804,173 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
         if (currentTab == _DetailTab.episode)
           _buildEpisodesTab(seasons, compact)
         else if (currentTab == _DetailTab.detail)
-          _buildInfoTab(title)
+          _buildInfoTab(title, compact: compact)
         else
           _buildSimilarTab(compact),
       ],
     );
 
-    return SingleChildScrollView(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          // Backdrop besar memudar ke hitam #0A0F0D
-          SizedBox(
-            height: compact ? 370 : 350,
-            width: double.infinity,
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                PilemNetworkImage(
-                  url: backdropUrl,
-                  title: title.title,
-                  provider: title.provider,
-                  fit: BoxFit.cover,
-                  showInitialsFallback: false,
-                ),
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      stops: const [0.0, 0.36, 0.76, 1.0],
-                      colors: [
-                        PilemColors.bg.withValues(alpha: 0.48),
-                        Colors.transparent,
-                        PilemColors.bg.withValues(alpha: 0.80),
-                        PilemColors.bg,
-                      ],
-                    ),
-                  ),
-                ),
-                Positioned(
-                  top: 0,
-                  left: 0,
-                  right: 0,
-                  child: SafeArea(
-                    bottom: false,
-                    child: Padding(
-                      padding: EdgeInsets.fromLTRB(
-                        compact ? 16 : 32,
-                        14,
-                        compact ? 16 : 32,
-                        0,
-                      ),
-                      child: Row(
-                        children: [
-                          if (widget.onBack != null)
-                            Material(
-                              color: PilemColors.bg.withValues(alpha: 0.62),
-                              borderRadius: BorderRadius.circular(999),
-                              child: InkWell(
-                                onTap: widget.onBack,
-                                borderRadius: BorderRadius.circular(999),
-                                child: Container(
-                                  padding: EdgeInsets.symmetric(
-                                    horizontal: compact ? 10 : 14,
-                                    vertical: 8,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    borderRadius: BorderRadius.circular(999),
-                                    border: Border.all(
-                                      color: PilemColors.borderStrong,
-                                    ),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      const Icon(
-                                        Icons.chevron_left_rounded,
-                                        size: 20,
-                                        color: PilemColors.text,
-                                      ),
-                                      if (!compact) ...[
-                                        const SizedBox(width: 4),
-                                        const Text(
-                                          'Kembali',
-                                          style: TextStyle(
-                                            fontSize: 13,
-                                            fontWeight: FontWeight.w700,
-                                            color: PilemColors.text,
-                                          ),
-                                        ),
-                                      ],
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
-                          const Spacer(),
-                          Material(
-                            color: PilemColors.bg.withValues(alpha: 0.62),
-                            shape: const CircleBorder(
-                              side: BorderSide(color: PilemColors.borderStrong),
-                            ),
-                            child: InkWell(
-                              onTap: _shareTitle,
-                              customBorder: const CircleBorder(),
-                              child: const SizedBox(
-                                width: 40,
-                                height: 40,
-                                child: Icon(
-                                  Icons.share_outlined,
-                                  size: 18,
-                                  color: PilemColors.text,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          Transform.translate(
-            offset: Offset(0, compact ? -72 : -116),
-            child: Padding(
-              padding: EdgeInsets.symmetric(horizontal: compact ? 20 : 36),
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 1260),
-                  child: compact
-                      ? mainContent
-                      : Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(child: mainContent),
-                            const SizedBox(width: 32),
-                            SizedBox(
-                              width: 260,
-                              child: _DesktopPosterSidebar(
-                                title: title,
-                                qualityLabel: _selectedRelease?.quality.label,
-                              ),
-                            ),
-                          ],
-                        ),
+    final hasRealBackdrop =
+        title.backdropUrl != null && title.backdropUrl!.isNotEmpty;
+    final tintColor = _ambientTint ?? PilemColors.accent;
+
+    return Stack(
+      children: [
+        // Semburat gradasi warna dominan poster/backdrop (design (1).md §3.2).
+        Positioned(
+          top: compact ? 220 : 180,
+          left: -140,
+          right: -140,
+          height: 520,
+          child: IgnorePointer(
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 500),
+              decoration: BoxDecoration(
+                gradient: RadialGradient(
+                  center: Alignment.topCenter,
+                  radius: 0.92,
+                  colors: [
+                    tintColor.withValues(alpha: _ambientTint != null ? 0.28 : 0.10),
+                    tintColor.withValues(alpha: 0.0),
+                  ],
                 ),
               ),
             ),
           ),
-          const SizedBox(height: 24),
-        ],
-      ),
+        ),
+        SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // Backdrop penuh 45-55% layar atas memudar halus ke #0A0F0D.
+              // Tanpa backdrop: poster diperbesar + diburamkan.
+              SizedBox(
+                height: compact ? 420 : 370,
+                width: double.infinity,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    if (backdropUrl != null && backdropUrl.isNotEmpty)
+                      hasRealBackdrop
+                          ? PilemNetworkImage(
+                              url: backdropUrl,
+                              title: title.title,
+                              provider: title.provider,
+                              fit: BoxFit.cover,
+                              showInitialsFallback: false,
+                            )
+                          : ClipRect(
+                              child: ImageFiltered(
+                                imageFilter: ui.ImageFilter.blur(
+                                  sigmaX: 16,
+                                  sigmaY: 16,
+                                ),
+                                child: Transform.scale(
+                                  scale: 1.12,
+                                  child: PilemNetworkImage(
+                                    url: backdropUrl,
+                                    title: title.title,
+                                    provider: title.provider,
+                                    fit: BoxFit.cover,
+                                    showInitialsFallback: false,
+                                  ),
+                                ),
+                              ),
+                            ),
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          stops: const [0.0, 0.32, 0.68, 1.0],
+                          colors: [
+                            PilemColors.bg.withValues(alpha: 0.42),
+                            Colors.transparent,
+                            PilemColors.bg.withValues(alpha: 0.62),
+                            PilemColors.bg,
+                          ],
+                        ),
+                      ),
+                    ),
+                    Positioned(
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      child: SafeArea(
+                        bottom: false,
+                        child: Padding(
+                          padding: EdgeInsets.fromLTRB(
+                            compact ? 16 : 32,
+                            14,
+                            compact ? 16 : 32,
+                            0,
+                          ),
+                          child: Row(
+                            children: [
+                              if (widget.onBack != null)
+                                PilemGlassIconButton(
+                                  tooltip: 'Kembali',
+                                  icon: Icons.chevron_left_rounded,
+                                  onTap: widget.onBack!,
+                                ),
+                              const Spacer(),
+                              PilemGlassIconButton(
+                                tooltip: 'Bagikan',
+                                icon: Icons.share_outlined,
+                                onTap: _shareTitle,
+                              ),
+                              const SizedBox(width: 10),
+                              PilemGlassIconButton(
+                                tooltip: _isFavorite
+                                    ? 'Hapus dari Watchlist'
+                                    : 'Simpan ke Watchlist',
+                                icon: _isFavorite
+                                    ? Icons.bookmark_rounded
+                                    : Icons.bookmark_outline_rounded,
+                                active: _isFavorite,
+                                onTap: _toggleFavorite,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Transform.translate(
+                offset: Offset(0, compact ? -104 : -132),
+                child: Padding(
+                  padding: EdgeInsets.symmetric(horizontal: compact ? 20 : 36),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 1260),
+                      child: compact
+                          ? mainContent
+                          : Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Expanded(child: mainContent),
+                                const SizedBox(width: 32),
+                                SizedBox(
+                                  width: 260,
+                                  child: _DesktopPosterSidebar(
+                                    title: title,
+                                    qualityLabel:
+                                        _selectedRelease?.quality.label,
+                                  ),
+                                ),
+                              ],
+                            ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 24),
+            ],
+          ),
+        ),
+      ],
     );
   }
 
@@ -987,71 +1039,91 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
             gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: compact ? 1 : 2,
+              crossAxisCount: compact ? 2 : 3,
               crossAxisSpacing: 12,
-              mainAxisSpacing: 10,
-              mainAxisExtent: 86,
+              mainAxisSpacing: 12,
+              childAspectRatio: compact ? 1.02 : 1.15,
             ),
             itemCount: episodes.length,
             itemBuilder: (context, index) {
               final ep = episodes[index];
               final isSelected = _selectedEpisode?.number == ep.number;
-              final prog = _episodeProgress['${activeSeason.number}:${ep.number}'];
+              final prog =
+                  _episodeProgress['${activeSeason.number}:${ep.number}'];
+              final epLabel =
+                  (ep.title != null && ep.title!.trim().isNotEmpty)
+                  ? ep.title!.trim()
+                  : 'Episode ${ep.number}';
               return Material(
                 color: isSelected
-                    ? PilemColors.accentSoft
-                    : PilemColors.surfaceAlt,
-                borderRadius: BorderRadius.circular(14),
+                    ? const Color(0x8C103426)
+                    : PilemColors.surface.withValues(alpha: 0.54),
+                borderRadius: BorderRadius.circular(16),
                 child: InkWell(
                   onTap: () => unawaited(_playEpisode(ep)),
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(16),
                   child: Container(
-                    padding: const EdgeInsets.all(10),
+                    padding: const EdgeInsets.all(9),
                     decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(14),
+                      borderRadius: BorderRadius.circular(16),
                       border: Border.all(
                         color: isSelected
-                            ? PilemColors.accent.withValues(alpha: 0.55)
-                            : PilemColors.border,
+                            ? PilemColors.accent
+                            : Colors.white.withValues(alpha: 0.10),
                       ),
                     ),
-                    child: Row(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(10),
-                          child: SizedBox(
-                            width: 108,
-                            height: 64,
+                        Expanded(
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(10),
                             child: Stack(
                               fit: StackFit.expand,
                               children: [
                                 PilemNetworkImage(
-                                  url: ep.stillUrl ?? _title.backdropUrl ?? _title.posterUrl,
+                                  url:
+                                      ep.stillUrl ??
+                                      _title.backdropUrl ??
+                                      _title.posterUrl,
                                   title: _title.title,
                                   provider: _title.provider,
                                   showInitialsFallback: false,
                                 ),
                                 Container(
-                                  color: Colors.black.withValues(alpha: 0.28),
+                                  color: Colors.black.withValues(alpha: 0.24),
                                 ),
-                                const Center(
-                                  child: Icon(
-                                    Icons.play_arrow_rounded,
-                                    color: PilemColors.text,
-                                    size: 24,
+                                Center(
+                                  child: Container(
+                                    width: 32,
+                                    height: 32,
+                                    decoration: BoxDecoration(
+                                      color: Colors.black.withValues(
+                                        alpha: 0.48,
+                                      ),
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: const Icon(
+                                      Icons.play_arrow_rounded,
+                                      color: PilemColors.text,
+                                      size: 20,
+                                    ),
                                   ),
                                 ),
                                 Positioned(
                                   left: 7,
-                                  bottom: 5,
+                                  bottom: 6,
                                   child: Text(
                                     'E${ep.number}',
                                     style: const TextStyle(
-                                      fontSize: 12,
+                                      fontSize: 11.5,
                                       fontWeight: FontWeight.w800,
                                       color: PilemColors.text,
                                       shadows: [
-                                        Shadow(color: Colors.black, blurRadius: 6),
+                                        Shadow(
+                                          color: Colors.black,
+                                          blurRadius: 6,
+                                        ),
                                       ],
                                     ),
                                   ),
@@ -1075,50 +1147,57 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
                             ),
                           ),
                         ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                (ep.title != null && ep.title!.trim().isNotEmpty)
-                                    ? ep.title!.trim()
-                                    : 'Episode ${ep.number}',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w700,
-                                  color: PilemColors.text,
+                        const SizedBox(height: 8),
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    epLabel,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: PilemColors.text,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    ep.durationSeconds != null &&
+                                            ep.durationSeconds! > 0
+                                        ? formatDuration(ep.durationSeconds)
+                                        : 'Episode ${ep.number}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 11.5,
+                                      color: PilemColors.textMuted,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            InkWell(
+                              onTap: () => unawaited(_downloadEpisode(ep)),
+                              borderRadius: BorderRadius.circular(999),
+                              child: Tooltip(
+                                message: 'Unduh Episode ${ep.number}',
+                                child: const Padding(
+                                  padding: EdgeInsets.all(5),
+                                  child: Icon(
+                                    Icons.download_rounded,
+                                    size: 18,
+                                    color: Color(0xFFB9CEC2),
+                                  ),
                                 ),
                               ),
-                              const SizedBox(height: 3),
-                              Text(
-                                [
-                                  if (ep.durationSeconds != null &&
-                                      ep.durationSeconds! > 0)
-                                    formatDuration(ep.durationSeconds),
-                                  'Episode ${ep.number}',
-                                ].join(' · '),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  color: PilemColors.textMuted,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        IconButton(
-                          tooltip: 'Unduh Episode ${ep.number}',
-                          onPressed: () => unawaited(_downloadEpisode(ep)),
-                          icon: const Icon(
-                            Icons.download_rounded,
-                            size: 19,
-                            color: PilemColors.textMuted,
-                          ),
+                            ),
+                          ],
                         ),
                       ],
                     ),
@@ -1131,7 +1210,7 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
     );
   }
 
-  Widget _buildInfoTab(Title title) {
+  Widget _buildInfoTab(Title title, {required bool compact}) {
     final facts = <(String, String)>[
       ('Jenis', title.mediaType.label),
       if (title.genres.isNotEmpty) ('Genre', title.genres.join(', ')),
@@ -1146,45 +1225,78 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
       ('Sumber', 'Dipilih otomatis oleh Pilem'),
     ];
 
-    return Column(
-      children: [
-        for (final (label, value) in facts)
-          Container(
-            padding: const EdgeInsets.symmetric(vertical: 12),
-            decoration: const BoxDecoration(
-              border: Border(bottom: BorderSide(color: PilemColors.border)),
-            ),
-            child: Row(
-              children: [
-                Text(
-                  label,
-                  style: const TextStyle(
-                    fontSize: 13.5,
-                    color: PilemColors.textMuted,
-                  ),
-                ),
-                const Spacer(),
-                Flexible(
-                  child: Text(
-                    value,
-                    textAlign: TextAlign.right,
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w700,
-                      color: label == 'Sumber'
-                          ? PilemColors.accent
-                          : PilemColors.text,
+    final labelWidth = compact ? 124.0 : 172.0;
+
+    return Container(
+      key: const ValueKey('detail-info-card'),
+      decoration: BoxDecoration(
+        color: PilemColors.surfaceAlt,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: PilemColors.border),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+      child: Column(
+        children: [
+          for (var i = 0; i < facts.length; i++)
+            Container(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              decoration: i < facts.length - 1
+                  ? const BoxDecoration(
+                      border: Border(
+                        bottom: BorderSide(color: PilemColors.border),
+                      ),
+                    )
+                  : null,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(
+                    width: labelWidth,
+                    child: Text(
+                      facts[i].$1,
+                      style: const TextStyle(
+                        fontSize: 13.5,
+                        color: PilemColors.textMuted,
+                      ),
                     ),
                   ),
-                ),
-              ],
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: Text(
+                      facts[i].$2,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        color: facts[i].$1 == 'Sumber'
+                            ? PilemColors.accent
+                            : PilemColors.text,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-      ],
+        ],
+      ),
     );
   }
 
   Widget _buildSimilarTab(bool compact) {
+    if (_similarLoading && _similarTitles.isEmpty) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 28),
+        child: Center(
+          child: SizedBox(
+            width: 24,
+            height: 24,
+            child: CircularProgressIndicator(
+              strokeWidth: 2.2,
+              color: PilemColors.accent,
+            ),
+          ),
+        ),
+      );
+    }
     if (_similarTitles.isEmpty) {
       return const Text(
         'Belum ada rekomendasi serupa saat ini.',
@@ -1198,7 +1310,7 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
         crossAxisCount: compact ? 3 : 5,
         crossAxisSpacing: 12,
         mainAxisSpacing: 16,
-        childAspectRatio: 0.54,
+        childAspectRatio: compact ? 0.50 : 0.54,
       ),
       itemCount: _similarTitles.length,
       itemBuilder: (context, index) {

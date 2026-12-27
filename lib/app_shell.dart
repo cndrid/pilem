@@ -15,6 +15,7 @@ import 'models/catalog.dart';
 import 'models/subtitle_style.dart';
 import 'navigation.dart';
 import 'screens/browse_screen.dart';
+import 'screens/collection_screen.dart';
 import 'screens/detail_screen.dart';
 import 'screens/downloads_screen.dart';
 import 'screens/favorites_screen.dart';
@@ -30,6 +31,7 @@ import 'services/playback_service.dart';
 import 'services/provider_helpers.dart';
 import 'utils/platform_info.dart';
 import 'widgets/command_palette.dart';
+import 'widgets/pilem_glass.dart';
 import 'widgets/pilem_motion.dart';
 import 'widgets/poster_card.dart';
 
@@ -258,7 +260,11 @@ final toastProvider = NotifierProvider<ToastNotifier, List<ToastMessage>>(
 
 /// Shell utama aplikasi: top header navigasi (tanpa sidebar) + area konten.
 class AppShell extends ConsumerStatefulWidget {
-  const AppShell({super.key});
+  const AppShell({super.key, this.showSplash = false});
+
+  /// Tampilkan splash pembuka stroke-draw sekali saat cold launch
+  /// (`main.dart` memasang `true`; default `false` agar tes tidak tertunda).
+  final bool showSplash;
 
   @override
   ConsumerState<AppShell> createState() => _AppShellState();
@@ -275,9 +281,12 @@ class _AppShellState extends ConsumerState<AppShell> {
   /// True bila layar Detail terakhir dibuka dari layar Pencarian.
   bool _detailOpenedFromSearch = false;
 
+  late bool _showSplashOverlay;
+
   @override
   void initState() {
     super.initState();
+    _showSplashOverlay = widget.showSplash;
     WidgetsBinding.instance.addPostFrameCallback((_) => _syncActiveProvider());
   }
 
@@ -321,6 +330,7 @@ class _AppShellState extends ConsumerState<AppShell> {
     }
     _detailOpenedFromSearch = false;
     ref.read(detailSelectionProvider.notifier).clear();
+    ref.read(collectionSelectionProvider.notifier).clear();
     ref.read(searchOpenProvider.notifier).set(false);
     ref.read(searchMediaTypeFilterProvider.notifier).set(null);
     ref.read(navigationProvider.notifier).goTo(screen);
@@ -329,9 +339,22 @@ class _AppShellState extends ConsumerState<AppShell> {
   void _openSearchScreen({MediaType? typeFilter, String query = ''}) {
     _detailOpenedFromSearch = false;
     ref.read(detailSelectionProvider.notifier).clear();
+    ref.read(collectionSelectionProvider.notifier).clear();
     ref.read(searchQueryProvider.notifier).set(query);
     ref.read(searchMediaTypeFilterProvider.notifier).set(typeFilter);
     ref.read(searchOpenProvider.notifier).set(true);
+  }
+
+  void _openCollection(CatalogCollection collection) {
+    _detailOpenedFromSearch = false;
+    ref.read(detailSelectionProvider.notifier).clear();
+    ref.read(searchOpenProvider.notifier).set(false);
+    ref.read(searchMediaTypeFilterProvider.notifier).set(null);
+    ref.read(collectionSelectionProvider.notifier).open(collection);
+  }
+
+  void _closeCollection() {
+    ref.read(collectionSelectionProvider.notifier).clear();
   }
 
   /// Buka detail satu judul (dari kartu, deck, riwayat, atau favorit).
@@ -369,6 +392,10 @@ class _AppShellState extends ConsumerState<AppShell> {
   void _handleBackNavigation() {
     if (ref.read(detailSelectionProvider) != null) {
       _closeDetail();
+      return;
+    }
+    if (ref.read(collectionSelectionProvider) != null) {
+      _closeCollection();
       return;
     }
     if (ref.read(searchOpenProvider)) {
@@ -599,6 +626,7 @@ class _AppShellState extends ConsumerState<AppShell> {
   Widget _buildContent() {
     final screen = ref.watch(navigationProvider);
     final detail = ref.watch(detailSelectionProvider);
+    final collection = ref.watch(collectionSelectionProvider);
     final searchOpen = ref.watch(searchOpenProvider);
     final preset = ref.watch(browsePresetProvider);
     final query = ref.watch(searchQueryProvider);
@@ -619,6 +647,14 @@ class _AppShellState extends ConsumerState<AppShell> {
         onBack: _closeDetail,
       );
     }
+    if (collection != null) {
+      return CollectionScreen(
+        key: ValueKey('collection:${collection.id}'),
+        collection: collection,
+        onOpenTitle: _openTitle,
+        onBack: _closeCollection,
+      );
+    }
     if (searchOpen) {
       return SearchScreen(
         key: ValueKey('search:$query:${mediaFilter?.name ?? 'all'}'),
@@ -632,6 +668,7 @@ class _AppShellState extends ConsumerState<AppShell> {
       PilemScreen.home => HomeScreen(
         onOpenTitle: _openTitle,
         onOpenBrowse: _openBrowse,
+        onOpenCollection: _openCollection,
         onCommand: _handleCommand,
         onSearchSubmitted: _submitSearch,
         onOpenTypeFilter: (type) => _openSearchScreen(typeFilter: type),
@@ -645,6 +682,7 @@ class _AppShellState extends ConsumerState<AppShell> {
         onOpenFavorite: _openFavorite,
         onPlayOffline: (source) => unawaited(_handlePlay(source)),
         onOpenSearch: () => _openSearchScreen(),
+        onExploreHome: () => _goTo(PilemScreen.home),
       ),
       PilemScreen.browse => BrowseScreen(
         key: ValueKey('browse:${preset.name}'),
@@ -702,6 +740,7 @@ class _AppShellState extends ConsumerState<AppShell> {
   Widget build(BuildContext context) {
     final screen = ref.watch(navigationProvider);
     final detail = ref.watch(detailSelectionProvider);
+    final collection = ref.watch(collectionSelectionProvider);
     final searchOpen = ref.watch(searchOpenProvider);
     final mediaFilter = ref.watch(searchMediaTypeFilterProvider);
     final compact = isCompactLayout(context);
@@ -719,7 +758,7 @@ class _AppShellState extends ConsumerState<AppShell> {
         switchOutCurve: Curves.easeIn,
         child: KeyedSubtree(
           key: ValueKey(
-            '${screen.name}:${detail?.title.subjectId ?? ''}:$searchOpen:${mediaFilter?.name ?? ''}',
+            '${screen.name}:${detail?.title.subjectId ?? ''}:${collection?.id ?? ''}:$searchOpen:${mediaFilter?.name ?? ''}',
           ),
           child: _buildContent(),
         ),
@@ -728,6 +767,7 @@ class _AppShellState extends ConsumerState<AppShell> {
 
     final canPopApp =
         detail == null &&
+        collection == null &&
         !searchOpen &&
         screen == PilemScreen.home &&
         _screenHistory.isEmpty;
@@ -804,6 +844,14 @@ class _AppShellState extends ConsumerState<AppShell> {
                     ),
                   ),
                 _ToastOverlay(compact: compact),
+                if (_showSplashOverlay)
+                  Positioned.fill(
+                    child: PilemSplashOverlay(
+                      onFinished: () {
+                        if (mounted) setState(() => _showSplashOverlay = false);
+                      },
+                    ),
+                  ),
               ],
             ),
           ),

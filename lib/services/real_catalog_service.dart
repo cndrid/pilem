@@ -959,6 +959,290 @@ class RealCatalogService implements CatalogService {
     }
   }
 
+  List<Title> _dedupeCollectionTitles(Iterable<Title> items) {
+    final seenIds = <String>{};
+    final seenNames = <String>{};
+    final out = <Title>[];
+    for (final t in items) {
+      if (!seenIds.add('${t.provider}|${t.subjectId}')) continue;
+      final normKey = '${normalizeMatchTitle(t.title)}|${t.releaseYear ?? 0}';
+      if (normKey.isNotEmpty && !seenNames.add(normKey)) continue;
+      out.add(t);
+    }
+    return out;
+  }
+
+  @override
+  Future<List<Title>> fetchCollection(
+    CatalogCollection collection, {
+    int page = 1,
+  }) async {
+    final active = await _activeProviderKeys();
+    if (active.isEmpty) return const [];
+    final cacheKey =
+        'v1|${collection.id}|p$page|${active.join(',')}';
+    final cachedRaw = await _readCache('collection', cacheKey);
+    if (cachedRaw != null) {
+      final cached = _decodeList(cachedRaw, titleFromJson);
+      if (cached != null && cached.isNotEmpty) return cached;
+    }
+
+    final listTimeout = _effectiveListingTimeout;
+    Future<List<Title>> safe(Future<List<Title>> Function() fn) async {
+      try {
+        return await fn().timeout(listTimeout);
+      } catch (_) {
+        return const <Title>[];
+      }
+    }
+
+    final results = <Title>[];
+
+    // 1. Katalog berbasis filter genre / industri / tag (48 judul per halaman).
+    final hasServerFilter =
+        (collection.genre != null && collection.genre!.isNotEmpty) ||
+        (collection.industry != null && collection.industry!.isNotEmpty) ||
+        (collection.tag != null && collection.tag!.isNotEmpty);
+
+    if (hasServerFilter) {
+      if (active.contains('hdplay4u')) {
+        results.addAll(
+          await safe(
+            () => _hdPlay4u.searchByFilter(
+              genre: collection.genre,
+              industry: collection.industry,
+              tag: collection.tag,
+              mediaType: collection.mediaType,
+              page: page,
+              perPage: 48,
+            ),
+          ),
+        );
+      }
+      // Di halaman 1, gabungkan juga dari feed lokal bila HDPlay4u nonaktif.
+      if (page == 1 && results.isEmpty) {
+        final base = await safe(_loadBrowseBaseFeed);
+        final wantedGenre = collection.genre == null
+            ? null
+            : normalizeGenreKey(collection.genre!);
+        results.addAll(
+          base.where((t) {
+            if (collection.mediaType != null &&
+                t.mediaType != collection.mediaType) {
+              return false;
+            }
+            if (wantedGenre != null && wantedGenre.isNotEmpty) {
+              return t.genres.any((g) => normalizeGenreKey(g) == wantedGenre);
+            }
+            return true;
+          }),
+        );
+      }
+    } else if (collection.providerFilter == 'samehadaku') {
+      // Katalog Anime: halaman 1 gabungkan Samehadaku + HDPlay4u Animation (48).
+      final tasks = <Future<List<Title>>>[
+        if (page == 1 && active.contains('samehadaku') && _samehadaku != null)
+          safe(() => _samehadaku.browse()),
+        if (active.contains('hdplay4u'))
+          safe(
+            () => _hdPlay4u.searchByFilter(
+              genre: 'animation',
+              mediaType: collection.mediaType,
+              page: page,
+              perPage: 48,
+            ),
+          ),
+      ];
+      final pools = await Future.wait(tasks);
+      if (pools.length == 2 && pools[0].isNotEmpty && pools[1].isNotEmpty) {
+        results.addAll(_interleave(pools[0], pools[1]));
+      } else {
+        for (final p in pools) {
+          results.addAll(p);
+        }
+      }
+    } else if (collection.providerFilter == 'pusatfilm21') {
+      // Katalog Film Indonesia.
+      if (page == 1) {
+        final tasks = <Future<List<Title>>>[
+          if (active.contains('pusatfilm21') && _pusatFilm != null)
+            safe(() => _pusatFilm.browse()),
+          safe(() async {
+            final base = await _loadBrowseBaseFeed();
+            return base.where(isIndonesianTitle).toList();
+          }),
+          if (active.contains('moviebox'))
+            safe(() async {
+              final found = await _movieBox.search('Indonesia', page: 1);
+              return found.where(isIndonesianTitle).toList();
+            }),
+        ];
+        final pools = await Future.wait(tasks);
+        for (final p in pools) {
+          results.addAll(p);
+        }
+      } else if (page <= 3 && active.contains('pusatfilm21') && _pusatFilm != null) {
+        final extraQueries = page == 2
+            ? const ['horor', 'komedi', 'cinta', 'setan']
+            : const ['keluarga', 'aksi', 'malam', 'rahasia'];
+        final pools = await Future.wait(
+          extraQueries.map((q) => safe(() => _pusatFilm.search(q))),
+        );
+        for (final p in pools) {
+          results.addAll(p.where(isIndonesianTitle));
+        }
+      }
+    } else if (collection.curatedQueries.isNotEmpty) {
+      // Katalog waralaba (mis. Marvel): ambil semua judul cocok dari tiap
+      // kata kunci waralaba (dipecah per halaman agar cepat & banyak).
+      const batchSize = 10;
+      final start = (page - 1) * batchSize;
+      if (start < collection.curatedQueries.length) {
+        final slice = collection.curatedQueries
+            .skip(start)
+            .take(batchSize)
+            .toList();
+        final pools = await Future.wait(
+          slice.map((q) async {
+            final found = await safe(() => searchTitles(q));
+            final wanted = normalizeMatchTitle(q);
+            return found.where((t) {
+              final norm = normalizeMatchTitle(t.title);
+              return norm.contains(wanted);
+            }).toList();
+          }),
+        );
+        for (final p in pools) {
+          results.addAll(p);
+        }
+      }
+    } else {
+      // Katalog berbasis preset (Top 10 / Untuk Kamu / Film / Serial & Anime).
+      final tasks = <Future<List<Title>>>[
+        if (page == 1)
+          safe(() => browse(collection.preset ?? BrowsePreset.trending)),
+        if (active.contains('hdplay4u'))
+          safe(
+            () => _hdPlay4u.searchByFilter(
+              industry: 'hollywood',
+              mediaType: collection.mediaType,
+              page: page,
+              perPage: 48,
+            ),
+          ),
+      ];
+      final pools = await Future.wait(tasks);
+      for (final p in pools) {
+        if (collection.mediaType != null) {
+          results.addAll(p.where((t) => t.mediaType == collection.mediaType));
+        } else {
+          results.addAll(p);
+        }
+      }
+    }
+
+    final deduped = _dedupeCollectionTitles(results);
+    if (deduped.isNotEmpty) {
+      unawaited(
+        _writeCache(
+          'collection',
+          cacheKey,
+          jsonEncode(deduped.map(titleToJson).toList()),
+          const Duration(hours: 1),
+        ),
+      );
+      unawaited(_persistTitles(deduped));
+    }
+    return deduped;
+  }
+
+  @override
+  Future<List<Title>> getSimilarTitles(Title title, {int limit = 10}) async {
+    final active = await _activeProviderKeys();
+    final cacheKey =
+        'v1|${title.provider}|${title.subjectId}|$limit|${active.join(',')}';
+    final cachedRaw = await _readCache('similar', cacheKey);
+    if (cachedRaw != null) {
+      final cached = _decodeList(cachedRaw, titleFromJson);
+      if (cached != null && cached.isNotEmpty) return cached;
+    }
+
+    final listTimeout = _effectiveListingTimeout;
+    final tasks = <Future<List<Title>>>[];
+    Future<List<Title>> safe(Future<List<Title>> Function() fn) async {
+      try {
+        return await fn().timeout(listTimeout);
+      } catch (_) {
+        return const <Title>[];
+      }
+    }
+
+    // 1. Cari judul satu waralaba / sekuel / prekuel (mis. "Dune: Part Two" → "Dune").
+    final franchise = extractFranchiseQuery(title.title);
+    if (franchise != null) {
+      tasks.add(safe(() => searchTitles(franchise)));
+    }
+
+    final canonicalGenres = title.genres
+        .map(normalizeGenreKey)
+        .where((g) => g.isNotEmpty)
+        .toSet()
+        .toList();
+    final isAnime = isAnimationOrAnimeTitle(title);
+    final isIndo = isIndonesianTitle(title) || title.provider == 'pusatfilm21';
+
+    // 2. Sumber khusus domain (Anime / Indonesia) + filter genre HDPlay4u.
+    if (isAnime && active.contains('samehadaku') && _samehadaku != null) {
+      tasks.add(safe(() => _samehadaku.browse()));
+    }
+    if (isIndo && active.contains('pusatfilm21') && _pusatFilm != null) {
+      tasks.add(safe(() => _pusatFilm.browse()));
+    }
+    if (active.contains('hdplay4u')) {
+      final genresToQuery = <String>[
+        if (isAnime && !canonicalGenres.contains('animation')) 'animation',
+        ...canonicalGenres,
+      ].take(2).toList();
+      for (final genre in genresToQuery) {
+        tasks.add(
+          safe(
+            () => _hdPlay4u.searchByFilter(
+              genre: genre,
+              mediaType: title.mediaType,
+            ),
+          ),
+        );
+      }
+      if (genresToQuery.isEmpty) {
+        tasks.add(
+          safe(() => _hdPlay4u.searchByFilter(mediaType: title.mediaType)),
+        );
+      }
+    }
+
+    // 3. Tambahkan feed beranda (umumnya sudah di-cache) sebagai kandidat
+    // tambahan — tetap diseleksi ketat oleh rankSimilarTitles.
+    tasks.add(safe(_loadBrowseBaseFeed));
+
+    final pools = await Future.wait(tasks);
+    final candidates = <Title>[
+      for (final pool in pools) ...pool,
+    ];
+
+    final ranked = rankSimilarTitles(title, candidates, limit: limit);
+    if (ranked.isNotEmpty) {
+      unawaited(
+        _writeCache(
+          'similar',
+          cacheKey,
+          jsonEncode(ranked.map(titleToJson).toList()),
+          const Duration(hours: 6),
+        ),
+      );
+    }
+    return ranked;
+  }
+
   @override
   Future<TitleDetails> getTitleDetails(
     String provider,

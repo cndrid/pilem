@@ -11,9 +11,11 @@ import 'package:pilem/data/repositories.dart';
 import 'package:pilem/design/pilem_theme.dart';
 import 'package:pilem/models/catalog.dart';
 import 'package:pilem/screens/browse_screen.dart';
+import 'package:pilem/screens/collection_screen.dart';
 import 'package:pilem/screens/detail_screen.dart';
 import 'package:pilem/screens/home_screen.dart';
 import 'package:pilem/screens/search_screen.dart';
+import 'package:pilem/services/provider_helpers.dart';
 import 'package:sqlite3/open.dart';
 
 Future<AppDatabase> _openTestDb() async {
@@ -480,7 +482,245 @@ void main() {
       expect(playedSource!.url, 'https://cdn.local/inception.mkv');
       expect(playedSource!.selectedSubtitle?.name, 'Indonesia — SRT');
     });
+
+    testWidgets('Detail & Info meratakan kolom nilai pada satu garis vertikal rapi', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      await tester.pumpWidget(
+        pumpWithDb(
+          DetailScreen(title: _dune, onPlay: (_) {}),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final infoCard = find.byKey(const ValueKey('detail-info-card'));
+      expect(infoCard, findsOneWidget);
+
+      final jenisValX = tester
+          .getTopLeft(find.descendant(of: infoCard, matching: find.text('Film')))
+          .dx;
+      final genreValX = tester
+          .getTopLeft(
+            find.descendant(
+              of: infoCard,
+              matching: find.text('Fiksi Ilmiah, Petualangan, Drama'),
+            ),
+          )
+          .dx;
+      final yearValX = tester
+          .getTopLeft(find.descendant(of: infoCard, matching: find.text('2024')))
+          .dx;
+      final qualityValX = tester
+          .getTopLeft(
+            find.descendant(of: infoCard, matching: find.text('1080p')),
+          )
+          .dx;
+      final sourceValX = tester
+          .getTopLeft(
+            find.descendant(
+              of: infoCard,
+              matching: find.text('Dipilih otomatis oleh Pilem'),
+            ),
+          )
+          .dx;
+
+      expect(genreValX, jenisValX);
+      expect(yearValX, jenisValX);
+      expect(qualityValX, jenisValX);
+      expect(sourceValX, jenisValX);
+    });
   });
+
+  group('Rekomendasi Mirip Ini (rankSimilarTitles)', () {
+    test('film anime fantasi Jepang hanya menyarankan judul serupa & waralaba, bukan live-action acak', () {
+      const target = Title(
+        provider: 'hdplay4u',
+        subjectId: 'tt-naruto-bonds',
+        mediaType: MediaType.movie,
+        title: 'Naruto Shippuden: Bonds',
+        releaseYear: 2008,
+        country: 'Japan',
+        genres: ['Action', 'Fantasy', 'Animation'],
+      );
+      const candidates = [
+        // Live-action komedi AS tanpa kesamaan genre/negara/domain
+        Title(
+          provider: 'hdplay4u',
+          subjectId: 'tt-me-time',
+          mediaType: MediaType.movie,
+          title: 'Me Time',
+          releaseYear: 2022,
+          country: 'USA',
+          genres: ['Comedy'],
+        ),
+        // Waralaba & genre sama persis -> wajib #1
+        Title(
+          provider: 'hdplay4u',
+          subjectId: 'tt-naruto-last',
+          mediaType: MediaType.movie,
+          title: 'The Last: Naruto the Movie',
+          releaseYear: 2014,
+          country: 'Japan',
+          genres: ['Action', 'Fantasy', 'Animation'],
+        ),
+        // Anime fantasi Jepang lain -> wajib #2
+        Title(
+          provider: 'hdplay4u',
+          subjectId: 'tt-bleach-2008',
+          mediaType: MediaType.movie,
+          title: 'Bleach: Fade to Black',
+          releaseYear: 2008,
+          country: 'Japan',
+          genres: ['Action', 'Fantasy', 'Animation'],
+        ),
+        // Live-action Action AS (penalti domain non-anime -> harus di bawah anime)
+        Title(
+          provider: 'hdplay4u',
+          subjectId: 'tt-action-us',
+          mediaType: MediaType.movie,
+          title: 'Fast & Furious',
+          releaseYear: 2009,
+          country: 'USA',
+          genres: ['Action'],
+        ),
+      ];
+
+      final ranked = rankSimilarTitles(target, candidates);
+      expect(ranked.map((t) => t.subjectId).toList(), [
+        'tt-naruto-last',
+        'tt-bleach-2008',
+        'tt-action-us',
+      ]);
+      // Me Time (Komedi AS) tidak boleh masuk sama sekali.
+      expect(ranked.any((t) => t.subjectId == 'tt-me-time'), isFalse);
+    });
+
+    test('extractFranchiseQuery & normalizeGenreKey lintas bahasa', () {
+      expect(extractFranchiseQuery('Dune: Part Two'), 'Dune');
+      expect(extractFranchiseQuery('Naruto Shippuden: Bonds'), 'Naruto Shippuden');
+      expect(extractFranchiseQuery('John Wick 4'), 'John Wick');
+      expect(extractFranchiseQuery('Interstellar'), isNull);
+      expect(normalizeGenreKey('Fiksi Ilmiah'), 'sci-fi');
+      expect(normalizeGenreKey('Aksi'), 'action');
+      expect(normalizeGenreKey('Animasi'), 'animation');
+    });
+  });
+
+  group('CollectionScreen (Lihat semua katalog penuh)', () {
+    testWidgets('menampilkan grid penuh katalog, filter, paginasi Muat lebih banyak & kembali', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final pagedCatalog = _PagedCollectionCatalogService();
+      var backCalled = false;
+      Title? opened;
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(db),
+            catalogServiceProvider.overrideWithValue(pagedCatalog),
+          ],
+          child: MaterialApp(
+            theme: pilemTheme,
+            home: CollectionScreen(
+              collection: const CatalogCollection(
+                id: 'genre-comedy',
+                title: 'Komedi',
+                subtitle: 'Tontonan ringan bikin tertawa',
+                genre: 'comedy',
+              ),
+              onOpenTitle: (t, _, {resumeSeason, resumeEpisode}) => opened = t,
+              onBack: () => backCalled = true,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Komedi'), findsOneWidget);
+      expect(find.text('20 judul'), findsOneWidget);
+      expect(find.text('Komedi 1'), findsOneWidget);
+
+      // Klik salah satu poster membuka detail.
+      await tester.tap(find.text('Komedi 1'));
+      await tester.pump();
+      expect(opened?.subjectId, 'c-1');
+
+      // Filter Serial hanya menampilkan judul serial (4 item).
+      await tester.tap(find.text('Serial'));
+      await tester.pumpAndSettle();
+      expect(find.text('4 judul'), findsOneWidget);
+
+      // Kembali ke Semua lalu muat halaman 2.
+      await tester.tap(find.text('Semua'));
+      await tester.pumpAndSettle();
+      expect(find.text('20 judul'), findsOneWidget);
+
+      final verticalScrollable = find.byWidgetPredicate(
+        (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+      );
+      await tester.drag(verticalScrollable, const Offset(0, -1200));
+      await tester.pumpAndSettle();
+      if (find.text('Muat lebih banyak').evaluate().isNotEmpty) {
+        await tester.tap(find.text('Muat lebih banyak'));
+        await tester.pumpAndSettle();
+      }
+      expect(find.text('30 judul'), findsOneWidget);
+      expect(pagedCatalog.requestedPages, [1, 2]);
+
+      await tester.tap(find.byTooltip('Kembali'));
+      await tester.pump();
+      expect(backCalled, isTrue);
+    });
+  });
+}
+
+class _PagedCollectionCatalogService extends FakeCatalogService {
+  final List<int> requestedPages = [];
+
+  @override
+  Future<List<Title>> fetchCollection(
+    CatalogCollection collection, {
+    int page = 1,
+  }) async {
+    requestedPages.add(page);
+    if (page == 1) {
+      return List.generate(
+        20,
+        (i) => Title(
+          provider: 'hdplay4u',
+          subjectId: 'c-${i + 1}',
+          mediaType: i % 5 == 0 ? MediaType.series : MediaType.movie,
+          title: 'Komedi ${i + 1}',
+          releaseYear: 2020 + (i % 6),
+          imdbRating: 7.0 + (i % 3) * 0.5,
+          genres: const ['Comedy'],
+        ),
+      );
+    }
+    if (page == 2) {
+      return List.generate(
+        10,
+        (i) => Title(
+          provider: 'hdplay4u',
+          subjectId: 'c-${21 + i}',
+          mediaType: MediaType.movie,
+          title: 'Komedi ${21 + i}',
+          releaseYear: 2024,
+          genres: const ['Comedy'],
+        ),
+      );
+    }
+    return const [];
+  }
 }
 
 class _RefreshSpyCatalogService extends FakeCatalogService {

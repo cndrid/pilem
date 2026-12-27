@@ -395,6 +395,47 @@ enum BrowsePreset {
   };
 }
 
+/// Definisi satu katalog / rak kurasi di Beranda dan halaman penuh "Lihat semua".
+class CatalogCollection {
+  const CatalogCollection({
+    required this.id,
+    required this.title,
+    this.subtitle,
+    this.genre,
+    this.industry,
+    this.tag,
+    this.mediaType,
+    this.preset,
+    this.providerFilter,
+    this.curatedQueries = const [],
+  });
+
+  final String id;
+  final String title;
+  final String? subtitle;
+
+  /// Slug genre HDPlay4u (mis. `comedy`, `horror`, `action`, `science-fiction`).
+  final String? genre;
+
+  /// Filter industri (mis. `korean`, `hollywood`).
+  final String? industry;
+
+  /// Filter tag (mis. `netflix`).
+  final String? tag;
+
+  /// Filter jenis media opsional (`movie` / `series`).
+  final MediaType? mediaType;
+
+  /// Preset browse dasar (untuk rak Tren / Terbaru / Serial).
+  final BrowsePreset? preset;
+
+  /// Filter domain provider khusus (`pusatfilm21` untuk Indonesia, `samehadaku` untuk Anime).
+  final String? providerFilter;
+
+  /// Daftar kata kunci waralaba/judul kurasi (mis. Marvel).
+  final List<String> curatedQueries;
+}
+
 /// Error dari provider katalog/stream.
 ///
 /// [userMessage] SELALU berbahasa Indonesia yang ramah — inilah yang
@@ -477,6 +518,29 @@ abstract class CatalogService {
 
   /// Muat ulang katalog beranda secara paksa (lewati cache memori & DB).
   Future<List<Title>> refreshBrowse(BrowsePreset preset) => browse(preset);
+
+  /// Ambil isi satu katalog kurasi / genre secara berhalaman (`page` mulai
+  /// dari 1). Dipakai untuk baris Beranda maupun halaman penuh "Lihat semua".
+  Future<List<Title>> fetchCollection(
+    CatalogCollection collection, {
+    int page = 1,
+  }) async {
+    if (page > 1) return const [];
+    return browse(collection.preset ?? BrowsePreset.trending);
+  }
+
+  /// Ambil daftar judul yang benar-benar mirip dengan [title] (berdasarkan
+  /// waralaba, genre, domain anime/wilayah, dan tipe media).
+  Future<List<Title>> getSimilarTitles(Title title, {int limit = 10}) async {
+    final feed = await browse(BrowsePreset.trending);
+    return feed
+        .where(
+          (t) =>
+              !(t.provider == title.provider && t.subjectId == title.subjectId),
+        )
+        .take(limit)
+        .toList();
+  }
 
   /// Ambil detail lengkap judul. [audioId] memilih dub (subject_id lain).
   Future<TitleDetails> getTitleDetails(

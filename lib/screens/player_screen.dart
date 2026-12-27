@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -20,7 +21,9 @@ import '../services/playback_service.dart';
 import '../services/provider_helpers.dart';
 import '../services/subsource_client.dart';
 import '../utils/platform_info.dart';
+import '../widgets/pilem_glass.dart';
 import '../widgets/pilem_motion.dart';
+import '../widgets/poster_card.dart';
 import '../widgets/subtitle_settings_panel.dart';
 
 /// Kecepatan putar yang ditawarkan (PRD §5.3).
@@ -1184,28 +1187,62 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                     child: Center(child: _buildHudOverlay(_hud!)),
                   ),
                 ),
-              if ((playback.isLoading ||
+              if (playback.isLoading &&
+                  !playback.isPlaying &&
+                  !playback.isSwitchingQuality &&
+                  !playback.isReconnecting &&
+                  !playback.isLoadingNextEpisode &&
+                  !playback.hasError)
+                Positioned.fill(
+                  child: _PlayerLoadingBackdrop(
+                    source: source,
+                    initialStatus: _loadingStatusLabel(playback),
+                    onCancel: _close,
+                  ),
+                )
+              else if ((playback.isLoading ||
                       playback.isReconnecting ||
                       playback.isLoadingNextEpisode ||
                       (playback.isBuffering && playback.isPlaying)) &&
                   !playback.hasError)
                 Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const CircularProgressIndicator(
-                        color: PilemColors.accent,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 20,
+                      vertical: 14,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xCC121917),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.12),
                       ),
-                      const SizedBox(height: 16),
-                      Text(
-                        _loadingStatusLabel(playback),
-                        style: const TextStyle(color: PilemColors.text),
-                      ),
-                    ],
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const CircularProgressIndicator(
+                          color: PilemColors.accent,
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          _loadingStatusLabel(playback),
+                          style: const TextStyle(
+                            color: PilemColors.text,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               if (playback.hasError)
-                Center(child: _buildErrorPanel(playback, service)),
+                Positioned.fill(
+                  child: _PlayerBlurredBackdropBase(
+                    source: source,
+                    child: Center(child: _buildErrorPanel(playback, service)),
+                  ),
+                ),
               if (!playback.hasSource &&
                   !playback.isLoading &&
                   !playback.hasError)
@@ -2936,6 +2973,254 @@ class _NextEpisodeOverlayCard extends StatelessWidget {
             ],
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Latar backdrop/poster diburamkan penuh layar untuk Layar Muat & Error Pemutar.
+class _PlayerBlurredBackdropBase extends StatelessWidget {
+  const _PlayerBlurredBackdropBase({
+    required this.source,
+    required this.child,
+  });
+
+  final PlaybackSource source;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final bgUrl =
+        (source.title.backdropUrl != null &&
+            source.title.backdropUrl!.isNotEmpty)
+        ? source.title.backdropUrl
+        : source.title.posterUrl;
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        const ColoredBox(color: PilemColors.bg),
+        if (bgUrl != null && bgUrl.isNotEmpty)
+          ClipRect(
+            child: ImageFiltered(
+              imageFilter: ui.ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+              child: Transform.scale(
+                scale: 1.15,
+                child: PilemNetworkImage(
+                  url: bgUrl,
+                  title: source.title.title,
+                  provider: source.title.provider,
+                  fit: BoxFit.cover,
+                  showInitialsFallback: false,
+                ),
+              ),
+            ),
+          ),
+        const DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Color(0x660A0F0D), Color(0xDC0A0F0D)],
+            ),
+          ),
+        ),
+        child,
+      ],
+    );
+  }
+}
+
+/// Layar muat pemutar (`design (1).md` §7):
+/// backdrop diburamkan + logo Pilem + judul/episode + indikator muat zamrud +
+/// status singkat berganti tahap demi tahap + tombol Batal kaca buram.
+class _PlayerLoadingBackdrop extends StatefulWidget {
+  const _PlayerLoadingBackdrop({
+    required this.source,
+    required this.initialStatus,
+    required this.onCancel,
+  });
+
+  final PlaybackSource source;
+  final String initialStatus;
+  final VoidCallback onCancel;
+
+  @override
+  State<_PlayerLoadingBackdrop> createState() => _PlayerLoadingBackdropState();
+}
+
+class _PlayerLoadingBackdropState extends State<_PlayerLoadingBackdrop> {
+  static const List<String> _extraSteps = [
+    'Menyiapkan stream…',
+    'Memuat subtitle…',
+    'Hampir siap…',
+  ];
+
+  Timer? _stepTimer;
+  int _stepIndex = -1;
+
+  @override
+  void initState() {
+    super.initState();
+    _stepTimer = Timer.periodic(const Duration(milliseconds: 1800), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      if (_stepIndex < _extraSteps.length - 1) {
+        setState(() => _stepIndex++);
+      } else {
+        timer.cancel();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _stepTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final statusText = _stepIndex < 0
+        ? widget.initialStatus
+        : _extraSteps[_stepIndex];
+    final subParts = <String>[
+      if (widget.source.seasonNumber != null &&
+          widget.source.episodeNumber != null)
+        'Season ${widget.source.seasonNumber} · Episode ${widget.source.episodeNumber}'
+      else if (widget.source.title.releaseYear != null)
+        '${widget.source.title.releaseYear}',
+    ];
+
+    return _PlayerBlurredBackdropBase(
+      source: widget.source,
+      child: SafeArea(
+        child: Stack(
+          children: [
+            Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 420),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(28, 0, 28, 52),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      PilemGlassCard(
+                        borderRadius: 19,
+                        padding: const EdgeInsets.all(12),
+                        color: const Color(0x800A0F0D),
+                        child: const PilemBrandLogo(size: 38),
+                      ),
+                      const SizedBox(height: 18),
+                      const Text(
+                        'SEDANG DISIAPKAN',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 1.4,
+                          color: PilemColors.accent,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        widget.source.title.title,
+                        textAlign: TextAlign.center,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 26,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -0.4,
+                          color: PilemColors.text,
+                          shadows: [
+                            Shadow(color: Colors.black54, blurRadius: 18),
+                          ],
+                        ),
+                      ),
+                      if (subParts.isNotEmpty) ...[
+                        const SizedBox(height: 5),
+                        Text(
+                          subParts.join(' · '),
+                          style: const TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFFD7E8DE),
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 26),
+                      const CircularProgressIndicator(
+                        color: PilemColors.accent,
+                      ),
+                      const SizedBox(height: 14),
+                      Text(
+                        statusText,
+                        style: const TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFFCFE3D8),
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(999),
+                        child: SizedBox(
+                          width: 190,
+                          height: 4,
+                          child: LinearProgressIndicator(
+                            backgroundColor: Colors.white.withValues(
+                              alpha: 0.16,
+                            ),
+                            valueColor: const AlwaysStoppedAnimation<Color>(
+                              PilemColors.accent,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 24,
+              child: Center(
+                child: Material(
+                  color: const Color(0x8C141C19),
+                  borderRadius: BorderRadius.circular(999),
+                  child: InkWell(
+                    onTap: widget.onCancel,
+                    borderRadius: BorderRadius.circular(999),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 28,
+                        vertical: 11,
+                      ),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.16),
+                        ),
+                      ),
+                      child: const Text(
+                        'Batal',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w800,
+                          color: PilemColors.text,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

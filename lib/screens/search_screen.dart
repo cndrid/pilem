@@ -1,21 +1,29 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart' hide Title;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../app_shell.dart';
 import '../data/fake_catalog_service.dart';
+import '../data/repositories.dart';
 import '../design/pilem_theme.dart';
 import '../models/catalog.dart';
 import '../navigation.dart';
 import '../services/provider_helpers.dart';
 import '../utils/platform_info.dart';
+import '../widgets/pilem_glass.dart';
 import '../widgets/poster_card.dart';
 
-/// Pencarian Pilem (`design.md`):
-/// - Pencarian memaafkan (judul sebagian tetap ketemu).
-/// - Filter Genre serta Tahun & Negara.
-/// - Hasil kosong diganti saran judul mirip yang siap diputar.
+const String _recentSearchesSettingKey = 'recent_searches';
+
+/// Pencarian Pilem (`design (1).md` §4):
+/// - Kolom pencarian kapsul kaca buram dengan ikon cari dan tombol hapus.
+/// - Sebelum mengetik: Pencarian Terakhir (bisa dihapus satuan/semua),
+///   baris poster Sedang Tren, dan kapsul Jelajahi Genre.
+/// - Saat mengetik/memfilter: grid poster overlay 2:3 dengan judul & tahun
+///   menimpa gradasi gelap di bawah poster + lencana rating di pojok atas.
+/// - Hasil kosong: logo Pilem redup + kalimat ramah + saran judul mirip.
 class SearchScreen extends ConsumerStatefulWidget {
   const SearchScreen({
     super.key,
@@ -37,12 +45,13 @@ class SearchScreen extends ConsumerStatefulWidget {
 class _SearchScreenState extends ConsumerState<SearchScreen> {
   static const List<String> _genres = [
     'Semua',
-    'Drama',
     'Aksi',
-    'Thriller',
+    'Kriminal',
+    'Drama',
     'Anime',
     'Horor',
     'Komedi',
+    'Thriller',
     'Romansa',
   ];
 
@@ -63,6 +72,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   String _query = '';
   String _selectedGenre = 'Semua';
   String _selectedMeta = 'Semua';
+  List<String> _recentSearches = [];
   List<Title> _results = [];
   List<Title> _fallbackCatalog = [];
   bool _loading = false;
@@ -71,6 +81,11 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   int _page = 1;
   bool _hasMore = true;
   bool _initialized = false;
+
+  bool get _isIdle =>
+      _query.trim().isEmpty &&
+      _selectedGenre == 'Semua' &&
+      _selectedMeta == 'Semua';
 
   @override
   void initState() {
@@ -85,6 +100,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     super.didChangeDependencies();
     if (!_initialized) {
       _initialized = true;
+      unawaited(_loadRecentSearches());
       final rawInitial = widget.initialQuery ?? ref.read(searchQueryProvider);
       final initial = rawInitial == null ? '' : rawInitial.trim();
       if (initial.isNotEmpty) {
@@ -110,6 +126,60 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     _controller.dispose();
     _focusNode.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadRecentSearches() async {
+    try {
+      final raw = await ref
+          .read(settingsRepositoryProvider)
+          .getString(_recentSearchesSettingKey);
+      if (raw == null || raw.isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is List && mounted) {
+        setState(() {
+          _recentSearches = decoded
+              .map((e) => e.toString().trim())
+              .where((e) => e.isNotEmpty)
+              .take(8)
+              .toList();
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _saveRecentSearches(List<String> items) async {
+    try {
+      await ref
+          .read(settingsRepositoryProvider)
+          .setString(_recentSearchesSettingKey, jsonEncode(items));
+    } catch (_) {}
+  }
+
+  void _recordRecentSearch(String query) {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return;
+    final next = <String>[
+      trimmed,
+      ..._recentSearches.where(
+        (e) => e.toLowerCase() != trimmed.toLowerCase(),
+      ),
+    ].take(8).toList();
+    setState(() => _recentSearches = next);
+    unawaited(_saveRecentSearches(next));
+  }
+
+  void _removeRecentSearch(String item) {
+    final next = _recentSearches.where((e) => e != item).toList();
+    setState(() => _recentSearches = next);
+    unawaited(_saveRecentSearches(next));
+  }
+
+  void _clearRecentSearches() {
+    setState(() => _recentSearches = []);
+    unawaited(_saveRecentSearches(const []));
+    ref
+        .read(toastProvider.notifier)
+        .showInfo('Pencarian terakhir', 'Riwayat pencarian dihapus.');
   }
 
   void _onScroll() {
@@ -224,6 +294,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       return;
     }
     _query = trimmed;
+    _controller.text = trimmed;
+    _recordRecentSearch(trimmed);
     ref.read(searchQueryProvider.notifier).set(trimmed);
     unawaited(_search(reset: true));
   }
@@ -245,29 +317,11 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     return source.where((t) {
       if (typeFilter != null && t.mediaType != typeFilter) return false;
       if (_selectedGenre != 'Semua') {
-        final g = _selectedGenre.toLowerCase();
-        if (g == 'anime') {
-          final isAnime =
-              t.provider == 'samehadaku' ||
-              t.genres.any(
-                (x) =>
-                    x.toLowerCase().contains('anime') ||
-                    x.toLowerCase().contains('animasi'),
-              );
-          if (!isAnime) return false;
+        final target = normalizeGenreKey(_selectedGenre);
+        if (target == 'animation') {
+          if (!isAnimationOrAnimeTitle(t)) return false;
         } else {
-          final genreMap = <String, List<String>>{
-            'aksi': ['aksi', 'action'],
-            'komedi': ['komedi', 'comedy'],
-            'horor': ['horor', 'horror'],
-            'romansa': ['romansa', 'romance'],
-            'drama': ['drama'],
-            'thriller': ['thriller'],
-          };
-          final aliases = genreMap[g] ?? [g];
-          final hit = t.genres.any(
-            (x) => aliases.any((a) => x.toLowerCase().contains(a)),
-          );
+          final hit = t.genres.any((x) => normalizeGenreKey(x) == target);
           if (!hit) return false;
         }
       }
@@ -299,148 +353,253 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     final padX = compact ? 18.0 : 36.0;
     final filtered = _applyFilters(_results, typeFilter);
 
-    return SafeArea(
-      bottom: false,
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(padX, compact ? 14 : 26, padX, 0),
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 1280),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const Text(
-                  'Cari',
-                  style: TextStyle(
-                    fontSize: 28,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: -0.4,
-                    color: PilemColors.text,
-                  ),
-                ),
-                const SizedBox(height: 3),
-                const Text(
-                  'Ketik sebagian judul saja, Pilem yang mencarikan.',
-                  style: TextStyle(fontSize: 13, color: PilemColors.textMuted),
-                ),
-                const SizedBox(height: 14),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 680),
-                  child: TextField(
-                    controller: _controller,
-                    focusNode: _focusNode,
-                    onSubmitted: _submit,
-                    onChanged: (_) => setState(() {}),
-                    textInputAction: TextInputAction.search,
-                    style: const TextStyle(
+    return Material(
+      color: PilemColors.bg,
+      child: SafeArea(
+        bottom: false,
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(padX, compact ? 14 : 26, padX, 0),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 1280),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text(
+                    'Cari',
+                    style: TextStyle(
+                      fontSize: 28,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.4,
                       color: PilemColors.text,
-                      fontSize: 15,
                     ),
-                    decoration: InputDecoration(
-                      hintText: 'Judul film, serial, anime…',
-                      filled: true,
-                      fillColor: PilemColors.surface,
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 14,
-                      ),
-                      prefixIcon: const Icon(
-                        Icons.search_rounded,
-                        color: PilemColors.textMuted2,
-                      ),
-                      suffixIcon: _controller.text.isEmpty
-                          ? null
-                          : IconButton(
-                              tooltip: 'Bersihkan pencarian',
-                              onPressed: _resetAll,
-                              icon: const Icon(
-                                Icons.close_rounded,
-                                color: PilemColors.textMuted,
-                              ),
-                            ),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(16),
-                        borderSide: const BorderSide(color: PilemColors.border),
-                      ),
-                      enabledBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(16),
-                        borderSide: const BorderSide(color: PilemColors.border),
-                      ),
-                      focusedBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(16),
-                        borderSide: const BorderSide(
-                          color: PilemColors.accent,
-                          width: 1.8,
+                  ),
+                  const SizedBox(height: 3),
+                  const Text(
+                    'Film, serial, dan anime favoritmu',
+                    style: TextStyle(fontSize: 13.5, color: PilemColors.textMuted),
+                  ),
+                  const SizedBox(height: 14),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 680),
+                    child: PilemGlassCard(
+                      borderRadius: 16,
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      child: TextField(
+                        controller: _controller,
+                        focusNode: _focusNode,
+                        onSubmitted: _submit,
+                        onChanged: (_) => setState(() {}),
+                        textInputAction: TextInputAction.search,
+                        style: const TextStyle(
+                          color: PilemColors.text,
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                        decoration: InputDecoration(
+                          hintText: 'Cari judul…',
+                          hintStyle: const TextStyle(
+                            color: Color(0xFF7D9488),
+                            fontWeight: FontWeight.w500,
+                          ),
+                          filled: false,
+                          border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 14,
+                          ),
+                          prefixIcon: const Icon(
+                            Icons.search_rounded,
+                            color: PilemColors.textMuted,
+                          ),
+                          suffixIcon: _controller.text.isEmpty
+                              ? null
+                              : IconButton(
+                                  tooltip: 'Bersihkan pencarian',
+                                  onPressed: _resetAll,
+                                  icon: const Icon(
+                                    Icons.close_rounded,
+                                    color: PilemColors.textMuted,
+                                  ),
+                                ),
                         ),
                       ),
                     ),
                   ),
-                ),
-                const SizedBox(height: 14),
+                  const SizedBox(height: 16),
+                  Expanded(
+                    child: _isIdle && typeFilter == null
+                        ? _buildIdleDiscovery(compact: compact)
+                        : Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              SizedBox(
+                                height: 36,
+                                child: ListView.separated(
+                                  scrollDirection: Axis.horizontal,
+                                  itemCount: _genres.length,
+                                  separatorBuilder: (_, _) =>
+                                      const SizedBox(width: 8),
+                                  itemBuilder: (context, index) {
+                                    final g = _genres[index];
+                                    return _FilterPill(
+                                      label: g,
+                                      active: _selectedGenre == g,
+                                      onTap: () =>
+                                          setState(() => _selectedGenre = g),
+                                    );
+                                  },
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              SizedBox(
+                                height: 34,
+                                child: ListView.separated(
+                                  scrollDirection: Axis.horizontal,
+                                  itemCount: _metas.length,
+                                  separatorBuilder: (_, _) =>
+                                      const SizedBox(width: 8),
+                                  itemBuilder: (context, index) {
+                                    final m = _metas[index];
+                                    return _FilterPill(
+                                      label: m,
+                                      active: _selectedMeta == m,
+                                      onTap: () =>
+                                          setState(() => _selectedMeta = m),
+                                    );
+                                  },
+                                ),
+                              ),
+                              const SizedBox(height: 14),
+                              Expanded(
+                                child: _buildResultsBody(
+                                  filtered: filtered,
+                                  compact: compact,
+                                ),
+                              ),
+                            ],
+                          ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildIdleDiscovery({required bool compact}) {
+    final bottomPad = compact ? 116.0 : 48.0;
+    final trending = _fallbackCatalog.take(12).toList();
+    final posterW = compact ? 116.0 : 148.0;
+
+    return SingleChildScrollView(
+      padding: EdgeInsets.only(bottom: bottomPad),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (_recentSearches.isNotEmpty) ...[
+            Row(
+              children: [
                 const Text(
-                  'GENRE',
+                  'Pencarian Terakhir',
                   style: TextStyle(
-                    fontSize: 11,
+                    fontSize: 16.5,
                     fontWeight: FontWeight.w800,
-                    letterSpacing: 0.9,
-                    color: PilemColors.textMuted2,
+                    color: PilemColors.text,
                   ),
                 ),
-                const SizedBox(height: 8),
-                SizedBox(
-                  height: 36,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    itemCount: _genres.length,
-                    separatorBuilder: (_, _) => const SizedBox(width: 8),
-                    itemBuilder: (context, index) {
-                      final g = _genres[index];
-                      return _FilterPill(
-                        label: g,
-                        active: _selectedGenre == g,
-                        onTap: () => setState(() => _selectedGenre = g),
-                      );
-                    },
+                const Spacer(),
+                TextButton(
+                  onPressed: _clearRecentSearches,
+                  style: TextButton.styleFrom(
+                    foregroundColor: PilemColors.accent,
+                    minimumSize: const Size(0, 30),
                   ),
-                ),
-                const SizedBox(height: 12),
-                const Text(
-                  'TAHUN & NEGARA',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: 0.9,
-                    color: PilemColors.textMuted2,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                SizedBox(
-                  height: 36,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    itemCount: _metas.length,
-                    separatorBuilder: (_, _) => const SizedBox(width: 8),
-                    itemBuilder: (context, index) {
-                      final m = _metas[index];
-                      return _FilterPill(
-                        label: m,
-                        active: _selectedMeta == m,
-                        onTap: () => setState(() => _selectedMeta = m),
-                      );
-                    },
-                  ),
-                ),
-                const SizedBox(height: 16),
-                Expanded(
-                  child: _buildResultsBody(
-                    filtered: filtered,
-                    compact: compact,
+                  child: const Text(
+                    'Hapus',
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
                   ),
                 ),
               ],
             ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final term in _recentSearches)
+                  _RecentChip(
+                    label: term,
+                    onTap: () => _submit(term),
+                    onDelete: () => _removeRecentSearch(term),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 22),
+          ],
+          const Text(
+            'Sedang Tren',
+            style: TextStyle(
+              fontSize: 16.5,
+              fontWeight: FontWeight.w800,
+              color: PilemColors.text,
+            ),
           ),
-        ),
+          const SizedBox(height: 12),
+          if (_loading && trending.isEmpty)
+            SizedBox(
+              height: posterW * 1.5 + 48,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: 6,
+                separatorBuilder: (_, _) => const SizedBox(width: 12),
+                itemBuilder: (_, _) => SkeletonPosterCard(width: posterW),
+              ),
+            )
+          else if (trending.isNotEmpty)
+            SizedBox(
+              height: posterW * 1.5 + 52,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: trending.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 12),
+                itemBuilder: (context, index) {
+                  final item = trending[index];
+                  return PosterCard(
+                    title: item,
+                    width: posterW,
+                    onTap: () => widget.onOpenTitle(item, Duration.zero),
+                  );
+                },
+              ),
+            ),
+          const SizedBox(height: 24),
+          const Text(
+            'Jelajahi Genre',
+            style: TextStyle(
+              fontSize: 16.5,
+              fontWeight: FontWeight.w800,
+              color: PilemColors.text,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final g in _genres.where((x) => x != 'Semua'))
+                _FilterPill(
+                  label: g,
+                  active: false,
+                  onTap: () => setState(() => _selectedGenre = g),
+                ),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -449,8 +608,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     required List<Title> filtered,
     required bool compact,
   }) {
-    final bottomPad = compact ? 110.0 : 40.0;
-    final crossAxisExtent = compact ? 130.0 : 195.0;
+    final bottomPad = compact ? 116.0 : 44.0;
+    final crossAxisExtent = compact ? 130.0 : 185.0;
 
     if (_loading) {
       return GridView.builder(
@@ -458,8 +617,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
           maxCrossAxisExtent: crossAxisExtent,
           crossAxisSpacing: 12,
-          mainAxisSpacing: 18,
-          childAspectRatio: compact ? 0.50 : 0.54,
+          mainAxisSpacing: 14,
+          childAspectRatio: 2 / 3,
         ),
         itemCount: compact ? 6 : 12,
         itemBuilder: (_, _) => const SkeletonPosterCard(),
@@ -468,20 +627,32 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
     if (_error != null) {
       return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              _error!,
-              textAlign: TextAlign.center,
-              style: const TextStyle(color: PilemColors.textMuted),
-            ),
-            const SizedBox(height: 14),
-            ElevatedButton(
-              onPressed: () => _search(reset: true),
-              child: const Text('Coba Lagi'),
-            ),
-          ],
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                Icons.cloud_off_rounded,
+                size: 44,
+                color: PilemColors.textMuted2,
+              ),
+              const SizedBox(height: 12),
+              Text(
+                _error!,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontSize: 14,
+                  color: PilemColors.textMuted,
+                ),
+              ),
+              const SizedBox(height: 14),
+              ElevatedButton(
+                onPressed: () => _search(reset: true),
+                child: const Text('Coba lagi'),
+              ),
+            ],
+          ),
         ),
       );
     }
@@ -493,49 +664,14 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 28),
-              child: Column(
-                children: [
-                  Container(
-                    width: 64,
-                    height: 64,
-                    decoration: BoxDecoration(
-                      color: PilemColors.surface,
-                      borderRadius: BorderRadius.circular(18),
-                      border: Border.all(color: PilemColors.border),
-                    ),
-                    child: const Icon(
-                      Icons.search_off_rounded,
-                      size: 30,
-                      color: PilemColors.textMuted2,
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  Text(
-                    _query.isNotEmpty
-                        ? 'Belum ketemu untuk "$_query"'
-                        : 'Belum ada judul untuk filter ini',
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w800,
-                      color: PilemColors.text,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  const Text(
-                    'Coba judul yang lebih pendek, atau longgarkan filternya.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 13, color: PilemColors.textMuted),
-                  ),
-                  const SizedBox(height: 14),
-                  ElevatedButton(
-                    onPressed: _resetAll,
-                    child: const Text('Reset pencarian'),
-                  ),
-                ],
-              ),
+            PilemEmptyState(
+              title: _query.isNotEmpty
+                  ? 'Belum ketemu untuk "$_query"'
+                  : 'Belum ada judul untuk filter ini',
+              subtitle:
+                  'Coba judul yang lebih pendek, atau longgarkan filternya.',
+              actionLabel: 'Reset pencarian',
+              onAction: _resetAll,
             ),
             if (suggestions.isNotEmpty) ...[
               const Text(
@@ -554,13 +690,13 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                 gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
                   maxCrossAxisExtent: crossAxisExtent,
                   crossAxisSpacing: 12,
-                  mainAxisSpacing: 18,
-                  childAspectRatio: compact ? 0.50 : 0.54,
+                  mainAxisSpacing: 14,
+                  childAspectRatio: 2 / 3,
                 ),
                 itemCount: suggestions.length,
                 itemBuilder: (context, index) {
                   final item = suggestions[index];
-                  return PosterCard(
+                  return PilemOverlayPosterCard(
                     title: item,
                     onTap: () => widget.onOpenTitle(item, Duration.zero),
                   );
@@ -578,7 +714,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         Text(
           '${filtered.length} judul ditemukan',
           style: const TextStyle(
-            fontSize: 12,
+            fontSize: 12.5,
             fontWeight: FontWeight.w700,
             color: PilemColors.textMuted2,
           ),
@@ -591,8 +727,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
               maxCrossAxisExtent: crossAxisExtent,
               crossAxisSpacing: 12,
-              mainAxisSpacing: 18,
-              childAspectRatio: compact ? 0.50 : 0.54,
+              mainAxisSpacing: 14,
+              childAspectRatio: 2 / 3,
             ),
             itemCount: filtered.length + (_loadingMore ? 2 : 0),
             itemBuilder: (context, index) {
@@ -600,7 +736,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                 return const SkeletonPosterCard();
               }
               final item = filtered[index];
-              return PosterCard(
+              return PilemOverlayPosterCard(
                 title: item,
                 onTap: () => widget.onOpenTitle(item, Duration.zero),
               );
@@ -608,6 +744,69 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _RecentChip extends StatelessWidget {
+  const _RecentChip({
+    required this.label,
+    required this.onTap,
+    required this.onDelete,
+  });
+
+  final String label;
+  final VoidCallback onTap;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: const Color(0xAD18211D),
+      borderRadius: BorderRadius.circular(999),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(999),
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(13, 7, 8, 7),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                Icons.history_rounded,
+                size: 14,
+                color: PilemColors.textMuted,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: Color(0xFFE6F2EA),
+                ),
+              ),
+              const SizedBox(width: 4),
+              InkWell(
+                onTap: onDelete,
+                borderRadius: BorderRadius.circular(999),
+                child: const Padding(
+                  padding: EdgeInsets.all(2),
+                  child: Icon(
+                    Icons.close_rounded,
+                    size: 14,
+                    color: PilemColors.textMuted2,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -626,7 +825,7 @@ class _FilterPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: active ? PilemColors.accent : PilemColors.surface,
+      color: active ? PilemColors.accent : const Color(0xAD18211D),
       borderRadius: BorderRadius.circular(999),
       child: InkWell(
         onTap: onTap,
@@ -636,7 +835,9 @@ class _FilterPill extends StatelessWidget {
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(999),
             border: Border.all(
-              color: active ? PilemColors.accent : PilemColors.border,
+              color: active
+                  ? PilemColors.accent
+                  : Colors.white.withValues(alpha: 0.14),
             ),
           ),
           alignment: Alignment.center,
@@ -645,7 +846,7 @@ class _FilterPill extends StatelessWidget {
             style: TextStyle(
               fontSize: 12.5,
               fontWeight: FontWeight.w700,
-              color: active ? PilemColors.onAccent : PilemColors.text,
+              color: active ? PilemColors.onAccent : const Color(0xFFE6F2EA),
             ),
           ),
         ),

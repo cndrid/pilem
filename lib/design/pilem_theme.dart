@@ -209,17 +209,17 @@ final ThemeData pilemTheme = ThemeData(
     ),
   ),
   dialogTheme: const DialogThemeData(
-    backgroundColor: PilemColors.bg,
+    backgroundColor: Color(0xEB1A2326),
     shape: RoundedRectangleBorder(
-      borderRadius: BorderRadius.all(Radius.circular(PilemColors.radiusLg)),
-      side: BorderSide(color: PilemColors.border),
+      borderRadius: BorderRadius.all(Radius.circular(20)),
+      side: BorderSide(color: Color(0x1FFFFFFF)),
     ),
     titleTextStyle: TextStyle(
-      fontSize: 20,
-      fontWeight: FontWeight.w600,
+      fontSize: 19,
+      fontWeight: FontWeight.w800,
       color: PilemColors.text,
     ),
-    contentTextStyle: TextStyle(fontSize: 14, color: PilemColors.text),
+    contentTextStyle: TextStyle(fontSize: 14, color: PilemColors.textMuted),
   ),
   snackBarTheme: const SnackBarThemeData(
     backgroundColor: PilemColors.surface,

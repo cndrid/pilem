@@ -29,6 +29,7 @@ class HomeScreen extends ConsumerStatefulWidget {
     required this.onOpenTitle,
     required this.onOpenBrowse,
     required this.onCommand,
+    this.onOpenCollection,
     this.onSearchSubmitted,
     this.onOpenTypeFilter,
     this.onPlayTitle,
@@ -39,6 +40,7 @@ class HomeScreen extends ConsumerStatefulWidget {
 
   final OpenTitleCallback onOpenTitle;
   final ValueChanged<BrowsePreset> onOpenBrowse;
+  final ValueChanged<CatalogCollection>? onOpenCollection;
   final ValueChanged<String> onCommand;
   final ValueChanged<String>? onSearchSubmitted;
   final ValueChanged<MediaType>? onOpenTypeFilter;
@@ -70,42 +72,86 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   /// kategori tidak memuat ulang dari jaringan.
   final Map<String, Future<List<Title>>> _categoryFutures = {};
 
-  /// Baris rekomendasi kurasi: label tampil, kata kunci "Lihat semua",
-  /// dan judul-judul yang dicari satu per satu ke katalog.
-  static const List<({String label, String keyword, List<String> titles})>
-  _curatedRows = [
-    (
-      label: 'Netflix Originals',
-      keyword: 'Netflix',
-      titles: [
-        'Wednesday',
-        'Stranger Things',
-        'Squid Game',
-        'Money Heist',
-        'The Witcher',
-        'Bridgerton',
-        'Extraction',
-        'Glass Onion',
-      ],
+  /// Katalog penuh per genre & kurasi di Beranda (hingga 48 judul per halaman
+  /// dari provider + paginasi penuh saat menekan "Lihat semua").
+  static const List<CatalogCollection> _catalogShelves = [
+    CatalogCollection(
+      id: 'netflix',
+      title: 'Netflix Originals',
+      subtitle: 'Serial & film pilihan Netflix',
+      tag: 'netflix',
     ),
-    (
-      label: 'Animation',
-      keyword: 'Animation',
-      titles: [
-        'Inside Out',
-        'Toy Story',
-        'Minions',
-        'Kung Fu Panda',
-        'Spider-Man Across the Spider-Verse',
-        'The Wild Robot',
-        'Moana',
-        'Despicable Me',
-      ],
+    CatalogCollection(
+      id: 'genre-comedy',
+      title: 'Komedi',
+      subtitle: 'Tontonan ringan bikin tertawa',
+      genre: 'comedy',
     ),
-    (
-      label: 'Marvel',
-      keyword: 'Marvel',
-      titles: [
+    CatalogCollection(
+      id: 'genre-horror',
+      title: 'Horor',
+      subtitle: 'Mencekam & penuh ketegangan',
+      genre: 'horror',
+    ),
+    CatalogCollection(
+      id: 'genre-action',
+      title: 'Aksi',
+      subtitle: 'Laga cepat & ledakan spektakuler',
+      genre: 'action',
+    ),
+    CatalogCollection(
+      id: 'genre-thriller',
+      title: 'Thriller & Misteri',
+      subtitle: 'Teka-teki penuh kejutan sampai akhir',
+      genre: 'thriller',
+    ),
+    CatalogCollection(
+      id: 'genre-romance',
+      title: 'Romansa',
+      subtitle: 'Kisah cinta hangat & menyentuh',
+      genre: 'romance',
+    ),
+    CatalogCollection(
+      id: 'genre-scifi',
+      title: 'Fiksi Ilmiah',
+      subtitle: 'Masa depan, antariksa & teknologi',
+      genre: 'science-fiction',
+    ),
+    CatalogCollection(
+      id: 'genre-animation',
+      title: 'Animasi & Keluarga',
+      subtitle: 'Seru untuk semua usia',
+      genre: 'animation',
+    ),
+    CatalogCollection(
+      id: 'genre-fantasy',
+      title: 'Fantasi & Petualangan',
+      subtitle: 'Dunia magis & perjalanan epik',
+      genre: 'fantasy',
+    ),
+    CatalogCollection(
+      id: 'genre-drama',
+      title: 'Drama',
+      subtitle: 'Cerita mendalam & karakter kuat',
+      genre: 'drama',
+    ),
+    CatalogCollection(
+      id: 'genre-crime',
+      title: 'Kriminal',
+      subtitle: 'Investigasi, heist & dunia bawah tanah',
+      genre: 'crime',
+    ),
+    CatalogCollection(
+      id: 'genre-adventure',
+      title: 'Petualangan',
+      subtitle: 'Ekspedisi & aksi penjelajahan',
+      genre: 'adventure',
+    ),
+    CatalogCollection(
+      id: 'marvel',
+      title: 'Marvel',
+      subtitle: 'Semesta pahlawan super Marvel',
+      curatedQueries: [
         'Avengers',
         'Spider-Man',
         'Iron Man',
@@ -114,23 +160,49 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         'Doctor Strange',
         'Guardians of the Galaxy',
         'Deadpool',
+        'Captain America',
+        'Ant-Man',
+        'Wolverine',
+        'X-Men',
+        'Venom',
+        'Loki',
+        'Daredevil',
+        'Shang-Chi',
+        'Captain Marvel',
+        'Fantastic Four',
+        'Thunderbolts',
+        'Hulk',
       ],
     ),
-    (
-      label: 'Drama Korea',
-      keyword: 'Korean drama',
-      titles: [
-        'Squid Game',
-        'Crash Landing on You',
-        'Queen of Tears',
-        'My Demon',
-        'Vincenzo',
-        'Business Proposal',
-        'True Beauty',
-        'Goblin',
-      ],
+    CatalogCollection(
+      id: 'korean',
+      title: 'Drama & Film Korea',
+      subtitle: 'K-Drama dan sinema Korea populer',
+      industry: 'korean',
     ),
   ];
+
+  static const CatalogCollection _trendingCollection = CatalogCollection(
+    id: 'trending',
+    title: 'Populer Hari Ini',
+    subtitle: 'Film & serial paling ramai ditonton',
+    preset: BrowsePreset.trending,
+  );
+
+  static const CatalogCollection _indonesiaCollection = CatalogCollection(
+    id: 'indonesia',
+    title: 'Film Indonesia',
+    subtitle: 'Sinema & serial karya anak bangsa',
+    providerFilter: 'pusatfilm21',
+  );
+
+  static const CatalogCollection _seriesAnimeCollection = CatalogCollection(
+    id: 'series-anime',
+    title: 'Serial & Anime',
+    subtitle: 'Serial maraton dan anime pilihan',
+    mediaType: MediaType.series,
+    preset: BrowsePreset.topRatedSeries,
+  );
 
   final Map<String, Future<List<Title>>> _curatedFutures = {};
 
@@ -206,7 +278,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     );
   }
 
-  List<Title> _dedupeTitles(Iterable<Title> titles, {int cap = 20}) {
+  List<Title> _dedupeTitles(Iterable<Title> titles, {int cap = 36}) {
     final seen = <String>{};
     final out = <Title>[];
     for (final t in titles) {
@@ -230,26 +302,44 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       try {
         switch (category) {
           case 'Film':
-            final latest = await catalog.browse(BrowsePreset.latestReleases);
+            final latest = await catalog.fetchCollection(
+              const CatalogCollection(
+                id: 'cat-film',
+                title: 'Film',
+                mediaType: MediaType.movie,
+                preset: BrowsePreset.latestReleases,
+              ),
+              page: 1,
+            );
             return _dedupeTitles([
               ...fromFeed,
               ...latest.where((t) => t.mediaType == MediaType.movie),
             ]);
           case 'Serial':
-            final series = await catalog.browse(BrowsePreset.topRatedSeries);
+            final series = await catalog.fetchCollection(
+              _seriesAnimeCollection,
+              page: 1,
+            );
             return _dedupeTitles([
               ...fromFeed,
               ...series.where((t) => t.mediaType == MediaType.series),
             ]);
           case 'Anime':
-            final found = await catalog.searchTitles('anime');
-            return _dedupeTitles([...fromFeed, ...found.where(_isAnimeTitle)]);
+            final found = await catalog.fetchCollection(
+              const CatalogCollection(
+                id: 'cat-anime',
+                title: 'Anime',
+                providerFilter: 'samehadaku',
+              ),
+              page: 1,
+            );
+            return _dedupeTitles([...fromFeed, ...found]);
           case 'Indonesia':
-            final found = await catalog.searchTitles('Indonesia');
-            return _dedupeTitles([
-              ...fromFeed,
-              ...found.where(isIndonesianTitle),
-            ]);
+            final found = await catalog.fetchCollection(
+              _indonesiaCollection,
+              page: 1,
+            );
+            return _dedupeTitles([...fromFeed, ...found]);
           default:
             return _dedupeTitles(feed);
         }
@@ -260,36 +350,61 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     });
   }
 
-  /// Baris rekomendasi kurasi: cari tiap judul, ambil hasil pertama yang
-  /// judul ternormalisasinya mengandung judul kurasi. Kegagalan satu judul
-  /// tidak menggagalkan barisnya; baris kosong disembunyikan.
-  Future<List<Title>> _curatedFuture(
+  /// Muat satu rak katalog (genre / kurasi) sebanyak mungkin untuk baris
+  /// Beranda (hingga 30 judul, lengkapnya tampil di halaman "Lihat semua").
+  Future<List<Title>> _collectionFuture(
     CatalogService catalog,
-    ({String label, String keyword, List<String> titles}) row,
+    CatalogCollection collection,
   ) {
-    return _curatedFutures.putIfAbsent(row.label, () async {
-      final results = await Future.wait(
-        row.titles.map((curated) async {
-          try {
-            final found = await catalog.searchTitles(curated);
-            final wanted = normalizeMatchTitle(curated);
-            for (final t in found) {
-              if (normalizeMatchTitle(t.title).contains(wanted)) return t;
-            }
-          } catch (_) {}
-          return null;
-        }),
-      );
-      return _dedupeTitles(results.whereType<Title>(), cap: 12);
+    return _curatedFutures.putIfAbsent(collection.id, () async {
+      try {
+        final items = await catalog.fetchCollection(collection, page: 1);
+        return _dedupeTitles(items, cap: 30);
+      } catch (_) {
+        return const <Title>[];
+      }
     });
   }
 
-  void _openSearch(String keyword) {
-    if (widget.onSearchSubmitted != null) {
-      widget.onSearchSubmitted!(keyword);
+  void _openCollection(CatalogCollection collection) {
+    if (widget.onOpenCollection != null) {
+      widget.onOpenCollection!(collection);
+      return;
+    }
+    if (collection.preset != null) {
+      widget.onOpenBrowse(collection.preset!);
+    } else if (widget.onSearchSubmitted != null) {
+      widget.onSearchSubmitted!(collection.title);
     } else if (widget.onOpenSearch != null) {
       widget.onOpenSearch!();
     }
+  }
+
+  CatalogCollection _collectionForCategory(String category) {
+    return switch (category) {
+      'Film' => const CatalogCollection(
+        id: 'cat-film',
+        title: 'Semua Film',
+        subtitle: 'Koleksi film lengkap berbagai genre',
+        mediaType: MediaType.movie,
+        preset: BrowsePreset.latestReleases,
+      ),
+      'Serial' => const CatalogCollection(
+        id: 'cat-serial',
+        title: 'Semua Serial',
+        subtitle: 'Serial pilihan terbaik untuk maraton',
+        mediaType: MediaType.series,
+        preset: BrowsePreset.topRatedSeries,
+      ),
+      'Anime' => const CatalogCollection(
+        id: 'cat-anime',
+        title: 'Anime',
+        subtitle: 'Serial & film anime populer',
+        providerFilter: 'samehadaku',
+      ),
+      'Indonesia' => _indonesiaCollection,
+      _ => _trendingCollection,
+    };
   }
 
   @override
@@ -344,27 +459,29 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     onOpenSearch: widget.onOpenSearch,
                     onOpenSettings: widget.onOpenSettings,
                   ),
-                  const SizedBox(height: 18),
-                  // Tab kategori di bawah hero.
-                  SizedBox(
-                    height: 40,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      padding: EdgeInsets.symmetric(horizontal: padX),
-                      itemCount: _categories.length,
-                      separatorBuilder: (_, _) => const SizedBox(width: 8),
-                      itemBuilder: (context, index) {
-                        final cat = _categories[index];
-                        final active = _selectedCategory == cat;
-                        return _CategoryPill(
-                          label: cat,
-                          active: active,
-                          onTap: () => setState(() => _selectedCategory = cat),
-                        );
-                      },
+                  // Tab kategori kaca melayang menimpa bagian bawah hero.
+                  Transform.translate(
+                    offset: Offset(0, compact ? -20 : -14),
+                    child: SizedBox(
+                      height: 40,
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        padding: EdgeInsets.symmetric(horizontal: padX),
+                        itemCount: _categories.length,
+                        separatorBuilder: (_, _) => const SizedBox(width: 9),
+                        itemBuilder: (context, index) {
+                          final cat = _categories[index];
+                          final active = _selectedCategory == cat;
+                          return _CategoryPill(
+                            label: cat,
+                            active: active,
+                            onTap: () => setState(() => _selectedCategory = cat),
+                          );
+                        },
+                      ),
                     ),
                   ),
-                  const SizedBox(height: 22),
+                  const SizedBox(height: 8),
                   _ContinueWatchingSection(
                     future: _continueFuture!,
                     compact: compact,
@@ -379,7 +496,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     ranked: true,
                     padX: padX,
                     posterWidth: compact ? 114 : 138,
-                    onSeeAll: () => widget.onOpenBrowse(BrowsePreset.trending),
+                    onSeeAll: () => _openCollection(_trendingCollection),
                     onOpenTitle: (t) => widget.onOpenTitle(t, Duration.zero),
                   ),
                   const SizedBox(height: 26),
@@ -415,34 +532,25 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         title: _selectedCategory == 'Semua'
                             ? 'Untuk Kamu'
                             : 'Kategori $_selectedCategory',
-                        titles: catTitles.take(14).toList(),
+                        titles: catTitles.take(30).toList(),
                         loading: catLoading,
                         padX: padX,
                         posterWidth: posterW,
-                        onSeeAll: () {
-                          switch (_selectedCategory) {
-                            case 'Semua':
-                              widget.onOpenBrowse(BrowsePreset.trending);
-                            case 'Film':
-                              widget.onOpenBrowse(BrowsePreset.latestReleases);
-                            case 'Serial':
-                              widget.onOpenBrowse(BrowsePreset.topRatedSeries);
-                            case 'Anime':
-                              _openSearch('anime');
-                            case 'Indonesia':
-                              _openSearch('Indonesia');
-                          }
-                        },
+                        onSeeAll: () => _openCollection(
+                          _collectionForCategory(_selectedCategory),
+                        ),
                         onOpenTitle: (t) =>
                             widget.onOpenTitle(t, Duration.zero),
                       );
                     },
                   ),
-                  // Baris rekomendasi kurasi (dimuat setelah feed tampil).
+                  // Baris katalog genre & kurasi (Komedi, Horor, Aksi, Thriller,
+                  // Romansa, Fiksi Ilmiah, Animasi, Fantasi, Drama, Kriminal,
+                  // Petualangan, Netflix Originals, Marvel, Drama Korea).
                   if (!isLoading)
-                    for (final row in _curatedRows)
+                    for (final shelf in _catalogShelves)
                       FutureBuilder<List<Title>>(
-                        future: _curatedFuture(catalog, row),
+                        future: _collectionFuture(catalog, shelf),
                         builder: (context, rowSnapshot) {
                           final rowTitles = rowSnapshot.data ?? const <Title>[];
                           if (rowTitles.isEmpty) {
@@ -451,12 +559,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                           return Padding(
                             padding: const EdgeInsets.only(top: 26),
                             child: _PosterHorizontalSection(
-                              title: row.label,
+                              title: shelf.title,
                               titles: rowTitles,
                               loading: false,
                               padX: padX,
                               posterWidth: posterW,
-                              onSeeAll: () => _openSearch(row.keyword),
+                              onSeeAll: () => _openCollection(shelf),
                               onOpenTitle: (t) =>
                                   widget.onOpenTitle(t, Duration.zero),
                             ),
@@ -467,11 +575,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     const SizedBox(height: 26),
                     _PosterHorizontalSection(
                       title: 'Film Indonesia',
-                      titles: indonesian.take(14).toList(),
+                      titles: indonesian.take(30).toList(),
                       loading: false,
                       padX: padX,
                       posterWidth: posterW,
-                      onSeeAll: () => _openSearch('Indonesia'),
+                      onSeeAll: () => _openCollection(_indonesiaCollection),
                       onOpenTitle: (t) => widget.onOpenTitle(t, Duration.zero),
                     ),
                   ],
@@ -479,12 +587,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     const SizedBox(height: 26),
                     _PosterHorizontalSection(
                       title: 'Serial & Anime',
-                      titles: seriesAndAnime.take(14).toList(),
+                      titles: seriesAndAnime.take(30).toList(),
                       loading: false,
                       padX: padX,
                       posterWidth: posterW,
-                      onSeeAll: () =>
-                          widget.onOpenBrowse(BrowsePreset.topRatedSeries),
+                      onSeeAll: () => _openCollection(_seriesAnimeCollection),
                       onOpenTitle: (t) => widget.onOpenTitle(t, Duration.zero),
                     ),
                   ],
@@ -527,7 +634,7 @@ class _CategoryPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: active ? PilemColors.accent : PilemColors.surface,
+      color: active ? PilemColors.accent : const Color(0xAD18211D),
       borderRadius: BorderRadius.circular(999),
       child: InkWell(
         onTap: onTap,
@@ -537,16 +644,18 @@ class _CategoryPill extends StatelessWidget {
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(999),
             border: Border.all(
-              color: active ? PilemColors.accent : PilemColors.border,
+              color: active
+                  ? PilemColors.accent
+                  : Colors.white.withValues(alpha: 0.14),
             ),
           ),
           alignment: Alignment.center,
           child: Text(
             label,
             style: TextStyle(
-              fontSize: 13,
+              fontSize: 13.5,
               fontWeight: FontWeight.w700,
-              color: active ? PilemColors.onAccent : PilemColors.text,
+              color: active ? PilemColors.onAccent : const Color(0xFFE6F2EA),
             ),
           ),
         ),

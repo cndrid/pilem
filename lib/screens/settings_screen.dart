@@ -14,6 +14,8 @@ import '../services/pusatfilm_client.dart';
 import '../services/samehadaku_client.dart';
 import '../services/subsource_client.dart';
 import '../utils/platform_info.dart';
+import '../widgets/pilem_glass.dart';
+import '../widgets/poster_card.dart';
 
 /// Versi aplikasi saat ini (sama dengan `version` di pubspec.yaml).
 const String pilemCurrentVersion = '1.0.0';
@@ -600,12 +602,64 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         color: PilemColors.text,
                       ),
                     ),
-                    const SizedBox(height: 4),
-                    const Text(
-                      'Unduhan, tampilan, dan lainnya.',
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        color: PilemColors.textMuted,
+                    const SizedBox(height: 18),
+
+                    // ===== TENTANG PILEM DI ATAS (design (1).md §6) =====
+                    // Ketuk 1-3x: toast "Pilem by cndr.id"; ketuk 7x: buka Pengaturan Lanjutan.
+                    PilemGlassCard(
+                      borderRadius: 22,
+                      blur: true,
+                      child: Material(
+                        color: Colors.transparent,
+                        child: InkWell(
+                          key: const ValueKey('about-pilem-tile'),
+                          onTap: _onVersionTap,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 20,
+                              vertical: 24,
+                            ),
+                            child: Column(
+                              children: [
+                                Container(
+                                  width: 68,
+                                  height: 68,
+                                  decoration: BoxDecoration(
+                                    color: PilemColors.bg.withValues(
+                                      alpha: 0.5,
+                                    ),
+                                    borderRadius: BorderRadius.circular(20),
+                                    border: Border.all(
+                                      color: Colors.white.withValues(
+                                        alpha: 0.12,
+                                      ),
+                                    ),
+                                  ),
+                                  alignment: Alignment.center,
+                                  child: const PilemBrandLogo(size: 42),
+                                ),
+                                const SizedBox(height: 14),
+                                const Text(
+                                  'Pilem',
+                                  style: TextStyle(
+                                    fontSize: 20,
+                                    fontWeight: FontWeight.w800,
+                                    color: PilemColors.text,
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                const Text(
+                                  'Versi $pilemCurrentVersion · Nonton film & serial favoritmu',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    color: PilemColors.textMuted,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
                       ),
                     ),
                     const SizedBox(height: 22),
@@ -692,21 +746,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                                 );
                           },
                         ),
-                      ],
-                    ),
-
-                    const SizedBox(height: 22),
-
-                    // ===== TENTANG =====
-                    const _SectionHeader('TENTANG'),
-                    _MenuCard(
-                      children: [
                         _MenuTapRow(
-                          key: const ValueKey('about-pilem-tile'),
-                          icon: Icons.info_outline_rounded,
-                          title: 'Tentang Pilem',
-                          subtitle: 'Versi $pilemCurrentVersion',
-                          onTap: _onVersionTap,
+                          icon: Icons.delete_outline_rounded,
+                          title: 'Hapus riwayat tontonan',
+                          subtitle: 'Lanjut Nonton dikosongkan',
+                          onTap: () => unawaited(_clearHistory()),
                         ),
                       ],
                     ),
@@ -904,9 +948,11 @@ class _MenuCard extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       decoration: BoxDecoration(
-        color: PilemColors.surfaceAlt,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: borderColor ?? PilemColors.border),
+        color: PilemColors.surface.withValues(alpha: 0.56),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: borderColor ?? Colors.white.withValues(alpha: 0.10),
+        ),
       ),
       clipBehavior: Clip.antiAlias,
       child: Material(
@@ -950,7 +996,6 @@ class _LeadingIconBadge extends StatelessWidget {
 
 class _MenuTapRow extends StatelessWidget {
   const _MenuTapRow({
-    super.key,
     required this.icon,
     required this.title,
     required this.onTap,

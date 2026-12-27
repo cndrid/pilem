@@ -413,12 +413,62 @@ class HdPlay4uClient {
     }
   }
 
-  /// Jelajah beranda: katalog Hollywood agar tidak banjir Bollywood.
-  Future<List<Title>> browse() async {
+  /// Petakan nama genre kanonik ke slug yang dikenali API HDPlay4u.
+  static String _toApiGenreSlug(String raw) {
+    final g = raw.trim().toLowerCase();
+    if (g == 'sci-fi' || g == 'scifi' || g == 'fiksi ilmiah') {
+      return 'science-fiction';
+    }
+    return g;
+  }
+
+  /// Cari judul berdasarkan filter genre/tipe/industri/tag di `/api/search.php`
+  /// dengan dukungan paginasi hingga 48 judul per halaman.
+  Future<List<Title>> searchByFilter({
+    String? genre,
+    MediaType? mediaType,
+    String? industry,
+    String? tag,
+    int page = 1,
+    int perPage = 48,
+  }) async {
     try {
-      final hollywood = await _searchApi({'industry': 'hollywood'});
+      final params = <String, String>{
+        'page': '$page',
+        'per_page': '${perPage.clamp(12, 48)}',
+      };
+      if (genre != null && genre.trim().isNotEmpty) {
+        params['genre'] = _toApiGenreSlug(genre);
+      }
+      if (mediaType != null) {
+        params['type'] = mediaType == MediaType.series ? 'series' : 'movie';
+      }
+      if (industry != null && industry.trim().isNotEmpty) {
+        params['industry'] = industry.trim().toLowerCase();
+      }
+      if (tag != null && tag.trim().isNotEmpty) {
+        params['tag'] = tag.trim().toLowerCase();
+      }
+      if (params.length <= 2) return const [];
+      return await _searchApi(params);
+    } catch (e) {
+      throw _toProviderException(e);
+    }
+  }
+
+  /// Jelajah beranda: katalog Hollywood sebanyak mungkin (hingga 48 judul).
+  Future<List<Title>> browse({int page = 1, int perPage = 48}) async {
+    try {
+      final hollywood = await _searchApi({
+        'industry': 'hollywood',
+        'page': '$page',
+        'per_page': '${perPage.clamp(12, 48)}',
+      });
       if (hollywood.isNotEmpty) return hollywood;
-      final all = await _searchApi({});
+      final all = await _searchApi({
+        'page': '$page',
+        'per_page': '${perPage.clamp(12, 48)}',
+      });
       final seen = hollywood.map((t) => t.subjectId).toSet();
       return [
         ...hollywood,

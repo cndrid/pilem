@@ -67,14 +67,17 @@ void main() {
     late HlsRefererProxy proxy;
     final seenReferers = <String?>[];
     final seenRanges = <String?>[];
+    final seenAcceptEncodings = <String?>[];
 
     setUp(() async {
       seenReferers.clear();
       seenRanges.clear();
+      seenAcceptEncodings.clear();
       upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       upstream.listen((req) async {
         seenReferers.add(req.headers.value('referer'));
         seenRanges.add(req.headers.value('range'));
+        seenAcceptEncodings.add(req.headers.value('accept-encoding'));
         final res = req.response;
         // Tiru CDN HDPlay4u: tanpa Referer situs -> 302 ke google.com.
         if (req.headers.value('referer') != 'https://hdplay4u.net/') {
@@ -104,6 +107,15 @@ void main() {
             } else {
               res.add(bytes);
             }
+          case '/range/sub.css':
+            // Tiru CDN Cloudflare: WebVTT ber-ekstensi palsu tanpa Content-Length.
+            res.headers.contentType = ContentType('text', 'css');
+            res.write('WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHalo\n');
+          case '/range/err416.css':
+            res.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+            final errBody = utf8.encode('Range Not Satisfiable');
+            res.contentLength = errBody.length;
+            res.add(errBody);
           default:
             res.statusCode = HttpStatus.notFound;
         }
@@ -184,6 +196,72 @@ void main() {
       expect(seenReferers, isNotEmpty);
       expect(seenReferers.every((r) => r == 'https://hdplay4u.net/'), isTrue);
       expect(seenRanges, contains('bytes=100-199'));
+    });
+
+    test('playlist dengan Range: bytes=0- (gaya FFmpeg/mpv) tetap ditulis ulang 200 OK', () async {
+      final masterUrl = await proxy.register(
+        'http://127.0.0.1:${upstream.port}/range/master.css',
+        headers: const {
+          'Referer': 'https://hdplay4u.net/',
+          'User-Agent': 'Mozilla/5.0',
+        },
+      );
+      final client = HttpClient();
+      try {
+        final req = await client.getUrl(Uri.parse(masterUrl));
+        req.headers.set('range', 'bytes=0-');
+        final res = await req.close();
+        expect(res.statusCode, HttpStatus.ok);
+        expect(res.headers.contentType?.mimeType, 'application/vnd.apple.mpegurl');
+        expect(res.headers.value('content-range'), isNull);
+        final master = await res.transform(utf8.decoder).join();
+        expect(master, contains('http://127.0.0.1:'));
+        expect(master, isNot(contains('\n/range/variant.html\n')));
+
+        final variantUrl = master
+            .split('\n')
+            .firstWhere((l) => l.startsWith('http://127.0.0.1:'));
+        final vReq = await client.getUrl(Uri.parse(variantUrl));
+        vReq.headers.set('range', 'bytes=0-');
+        final vRes = await vReq.close();
+        expect(vRes.statusCode, HttpStatus.ok);
+        expect(vRes.headers.contentType?.mimeType, 'application/vnd.apple.mpegurl');
+        final variant = await vRes.transform(utf8.decoder).join();
+        expect(variant, contains('http://127.0.0.1:'));
+        expect(variant, isNot(contains('\n/range/seg1.jpg\n')));
+      } finally {
+        client.close(force: true);
+      }
+      // `Range: bytes=0-` tidak diteruskan ke upstream.
+      expect(seenRanges, isNot(contains('bytes=0-')));
+    });
+
+    test('WebVTT chunked dikirim dengan Content-Length pasti & 416 tidak menggantung', () async {
+      final subUrl = await proxy.register(
+        'http://127.0.0.1:${upstream.port}/range/sub.css',
+        headers: const {'Referer': 'https://hdplay4u.net/'},
+      );
+      final errUrl = await proxy.register(
+        'http://127.0.0.1:${upstream.port}/range/err416.css',
+        headers: const {'Referer': 'https://hdplay4u.net/'},
+      );
+      final client = HttpClient();
+      try {
+        final subRes = await (await client.getUrl(Uri.parse(subUrl))).close();
+        expect(subRes.statusCode, HttpStatus.ok);
+        expect(subRes.headers.contentType?.mimeType, 'text/vtt');
+        final subBody = await subRes.fold<List<int>>([], (a, b) => a..addAll(b));
+        expect(subRes.contentLength, subBody.length);
+        expect(utf8.decode(subBody), startsWith('WEBVTT'));
+
+        final errRes = await (await client.getUrl(Uri.parse(errUrl))).close();
+        expect(errRes.statusCode, HttpStatus.requestedRangeNotSatisfiable);
+        expect(errRes.contentLength, 0);
+        await errRes.drain<void>();
+      } finally {
+        client.close(force: true);
+      }
+      expect(seenAcceptEncodings.every((v) => v == 'identity'), isTrue);
     });
 
     test('sesi tidak dikenal -> 404', () async {

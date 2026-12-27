@@ -14,6 +14,7 @@ import 'package:pilem/screens/home_screen.dart';
 import 'package:pilem/screens/library_screen.dart';
 import 'package:pilem/screens/search_screen.dart';
 import 'package:pilem/screens/settings_screen.dart';
+import 'package:pilem/widgets/pilem_glass.dart';
 import 'package:pilem/widgets/pilem_motion.dart';
 import 'package:pilem/widgets/poster_card.dart';
 import 'package:sqlite3/open.dart';
@@ -95,7 +96,8 @@ void main() {
     await _pumpBounded(tester);
     expect(find.byType(LibraryScreen), findsOneWidget);
     expect(find.text('Lanjut Nonton'), findsOneWidget);
-    expect(find.text('Watchlist Saya'), findsOneWidget);
+    expect(find.text('Watchlist'), findsOneWidget);
+    expect(find.text('Unduhan'), findsOneWidget);
 
     await tester.tap(find.text('Cari').first);
     await _pumpBounded(tester);
@@ -311,6 +313,32 @@ void main() {
       expect(find.byType(SearchScreen), findsNothing);
       expect(find.byType(HomeScreen), findsOneWidget);
       expect(find.byType(AppShell), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Splash pembuka tampil saat showSplash: true lalu selesai ke Beranda',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [appDatabaseProvider.overrideWithValue(db)],
+          child: MaterialApp(
+            theme: pilemTheme,
+            home: const AppShell(showSplash: true),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.byType(PilemSplashOverlay), findsOneWidget);
+
+      await tester.pump(const Duration(milliseconds: 2300));
+      await tester.pumpAndSettle();
+      expect(find.byType(PilemSplashOverlay), findsNothing);
+      expect(find.byType(HomeScreen), findsOneWidget);
     },
   );
 }

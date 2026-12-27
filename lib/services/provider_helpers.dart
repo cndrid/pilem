@@ -802,3 +802,284 @@ List<Title> rankTitlesByRelevance(List<Title> titles, String query) {
   });
   return scored.map((e) => e.title).toList();
 }
+
+// ---------------------------------------------------------------------------
+// Rekomendasi judul serupa ("Mirip Ini")
+// ---------------------------------------------------------------------------
+
+/// Petakan label genre (Indonesia maupun Inggris) ke kunci kanonik bahasa
+/// Inggris yang dipakai API filter (mis. HDPlay4u `genre=...`) dan skor
+/// kemiripan lintas-provider.
+String normalizeGenreKey(String raw) {
+  final s = raw.trim().toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), ' ').trim();
+  if (s.isEmpty) return '';
+  if (s == 'aksi' || s == 'action') return 'action';
+  if (s == 'petualangan' || s == 'adventure') return 'adventure';
+  if (s == 'animasi' || s == 'animation' || s == 'anime') return 'animation';
+  if (s == 'komedi' || s == 'comedy') return 'comedy';
+  if (s == 'kriminal' || s == 'kejahatan' || s == 'crime') return 'crime';
+  if (s == 'dokumenter' || s == 'documentary') return 'documentary';
+  if (s == 'drama' || s.contains('drama')) return 'drama';
+  if (s == 'keluarga' || s == 'family') return 'family';
+  if (s == 'fantasi' || s == 'fantasy') return 'fantasy';
+  if (s == 'sejarah' || s == 'history') return 'history';
+  if (s == 'horor' || s == 'horror') return 'horror';
+  if (s == 'musik' || s == 'musikal' || s == 'music') return 'music';
+  if (s == 'misteri' || s == 'mystery') return 'mystery';
+  if (s == 'romansa' || s == 'romantis' || s == 'romance') return 'romance';
+  if (s == 'fiksi ilmiah' ||
+      s == 'sci fi' ||
+      s == 'scifi' ||
+      s == 'science fiction') {
+    return 'sci-fi';
+  }
+  if (s == 'thriller' || s == 'tegang') return 'thriller';
+  if (s == 'perang' || s == 'war') return 'war';
+  if (s == 'western' || s == 'koboi') return 'western';
+  return s;
+}
+
+/// Apakah judul termasuk domain animasi / anime.
+bool isAnimationOrAnimeTitle(Title title) {
+  if (title.provider == 'samehadaku') return true;
+  for (final g in title.genres) {
+    final norm = normalizeGenreKey(g);
+    if (norm == 'animation') return true;
+  }
+  final country = title.country?.toLowerCase() ?? '';
+  if (country.contains('japan') || country.contains('jepang')) {
+    final lower = title.title.toLowerCase();
+    if (lower.contains('anime') ||
+        lower.contains('shippuden') ||
+        lower.contains('the movie')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const Set<String> _franchiseStopWords = {
+  'the',
+  'and',
+  'for',
+  'with',
+  'from',
+  'that',
+  'this',
+  'into',
+  'part',
+  'movie',
+  'film',
+  'season',
+  'episode',
+  'chapter',
+  'vol',
+  'volume',
+  'special',
+  'specials',
+  'final',
+  'sub',
+  'indo',
+  'dan',
+  'yang',
+  'untuk',
+  'dari',
+  'dengan',
+};
+
+/// Ekstrak kata kunci waralaba/sekuel dari judul (mis. `"Dune: Part Two"` →
+/// `"Dune"`, `"Naruto Shippuden: Bonds"` → `"Naruto Shippuden"`).
+/// Mengembalikan `null` bila judul tidak memiliki prefix waralaba yang jelas.
+String? extractFranchiseQuery(String rawTitle) {
+  final cleaned = cleanMovieboxTitle(rawTitle).trim();
+  if (cleaned.isEmpty) return null;
+
+  // 1. Pisah di tanda `:` atau ` - ` (mis. "Dune: Part Two", "Avengers: Endgame").
+  final sepMatch = RegExp(r'^([^:\-–—]{3,}?)(?:\s*[:\-–—]\s+.+)$')
+      .firstMatch(cleaned);
+  if (sepMatch != null) {
+    final prefix = sepMatch.group(1)!.trim();
+    if (prefix.length >= 4 && prefix.toLowerCase() != cleaned.toLowerCase()) {
+      return prefix;
+    }
+  }
+
+  // 2. Lepas akhiran angka/romawi/sekuel (mis. "John Wick 4", "Toy Story III").
+  final seqMatch = RegExp(
+    r'^(.{4,}?)\s+(?:part\s+\w+|chapter\s+\w+|the\s+movie|\d+|[ivx]{2,4})$',
+    caseSensitive: false,
+  ).firstMatch(cleaned);
+  if (seqMatch != null) {
+    final prefix = seqMatch.group(1)!.trim();
+    if (prefix.length >= 4 && prefix.toLowerCase() != cleaned.toLowerCase()) {
+      return prefix;
+    }
+  }
+
+  return null;
+}
+
+Set<String> _distinctiveTitleTokens(String raw) {
+  return normalizeMatchTitle(raw)
+      .split(' ')
+      .where((w) => w.length >= 4 && !_franchiseStopWords.contains(w))
+      .toSet();
+}
+
+String _normalizeCountryKey(String? raw) {
+  if (raw == null) return '';
+  final first = raw.split(RegExp(r'[,/|]')).first.trim().toLowerCase();
+  if (first.contains('japan') || first.contains('jepang') || first == 'jp') {
+    return 'japan';
+  }
+  if (first.contains('korea') || first == 'kr') return 'korea';
+  if (first.contains('indonesia') || first == 'id' || first == 'idn') {
+    return 'indonesia';
+  }
+  if (first.contains('united states') || first == 'usa' || first == 'us') {
+    return 'usa';
+  }
+  if (first.contains('united kingdom') || first == 'uk' || first == 'gb') {
+    return 'uk';
+  }
+  if (first.contains('china') || first == 'cn') return 'china';
+  if (first.contains('india') || first == 'in') return 'india';
+  if (first.contains('thailand') || first == 'th') return 'thailand';
+  return first;
+}
+
+/// Peringkatkan kandidat judul yang benar-benar mirip dengan [target]
+/// berdasarkan waralaba, kecocokan genre, domain anime/animasi, negara/wilayah,
+/// jenis media, dan kedekatan tahun rilis.
+///
+/// Kandidat yang tidak memiliki kesamaan nyata (genre/waralaba/domain/negara)
+/// disaring keluar agar tidak muncul judul trending acak.
+List<Title> rankSimilarTitles(
+  Title target,
+  Iterable<Title> candidates, {
+  int limit = 10,
+}) {
+  final targetNormTitle = normalizeMatchTitle(target.title);
+  final targetTokens = _distinctiveTitleTokens(target.title);
+  final targetGenres = target.genres
+      .map(normalizeGenreKey)
+      .where((g) => g.isNotEmpty)
+      .toSet();
+  final targetAnime = isAnimationOrAnimeTitle(target);
+  final targetIndo = isIndonesianTitle(target);
+  final targetCountry = _normalizeCountryKey(target.country);
+
+  // Deduplikasi kandidat per (judul normal + tahun), pilih yang metadata-nya
+  // paling lengkap.
+  final deduped = <String, Title>{};
+  for (final cand in candidates) {
+    if (cand.provider == target.provider &&
+        cand.subjectId == target.subjectId) {
+      continue;
+    }
+    final normTitle = normalizeMatchTitle(cand.title);
+    if (normTitle.isEmpty || normTitle == targetNormTitle) continue;
+    final key = '$normTitle|${cand.releaseYear ?? 0}';
+    final existing = deduped[key];
+    if (existing == null ||
+        cand.genres.length > existing.genres.length ||
+        ((existing.posterUrl == null || existing.posterUrl!.isEmpty) &&
+            (cand.posterUrl != null && cand.posterUrl!.isNotEmpty))) {
+      deduped[key] = cand;
+    }
+  }
+
+  final scored = <({Title title, double score})>[];
+  for (final cand in deduped.values) {
+    final candGenres = cand.genres
+        .map(normalizeGenreKey)
+        .where((g) => g.isNotEmpty)
+        .toSet();
+    final sharedGenres = targetGenres.intersection(candGenres);
+    final candTokens = _distinctiveTitleTokens(cand.title);
+    final sharedTokens = targetTokens.intersection(candTokens);
+    final candAnime = isAnimationOrAnimeTitle(cand);
+    final candIndo = isIndonesianTitle(cand);
+    final candCountry = _normalizeCountryKey(cand.country);
+    final sameCountry = targetCountry.isNotEmpty && candCountry == targetCountry;
+
+    // Wajib ada minimal satu sinyal kemiripan konten nyata.
+    final hasRealSignal =
+        sharedTokens.isNotEmpty ||
+        sharedGenres.isNotEmpty ||
+        (targetAnime && candAnime) ||
+        (targetIndo && candIndo) ||
+        sameCountry;
+    if (!hasRealSignal) continue;
+
+    var score = 0.0;
+
+    // 1. Kecocokan waralaba / sekuel / kata khas judul (paling kuat).
+    if (sharedTokens.isNotEmpty) {
+      score += (sharedTokens.length * 45).clamp(0, 90);
+    }
+
+    // 2. Kecocokan genre + rasio Jaccard (semakin banyak genre sama, makin tinggi).
+    if (sharedGenres.isNotEmpty) {
+      final unionSize = targetGenres.union(candGenres).length;
+      score += sharedGenres.length * 30.0;
+      if (unionSize > 0) {
+        score += (sharedGenres.length / unionSize) * 25.0;
+      }
+    }
+
+    // 3. Domain animasi/anime (cegah film anime disarankan live-action acak).
+    if (targetAnime) {
+      if (candAnime) {
+        score += 35.0;
+      } else {
+        score -= 35.0;
+      }
+    } else if (candAnime && sharedTokens.isEmpty) {
+      score -= 15.0;
+    }
+
+    // 4. Wilayah Indonesia / negara asal.
+    if (targetIndo) {
+      if (candIndo) {
+        score += 30.0;
+      } else {
+        score -= 20.0;
+      }
+    } else if (sameCountry) {
+      score += 18.0;
+    }
+
+    // 5. Jenis media (Film vs Serial).
+    if (cand.mediaType == target.mediaType) {
+      score += 12.0;
+    }
+
+    // 6. Kedekatan era/tahun rilis.
+    if (target.releaseYear != null && cand.releaseYear != null) {
+      final diff = (target.releaseYear! - cand.releaseYear!).abs();
+      if (diff <= 5) {
+        score += 6.0;
+      } else if (diff <= 10) {
+        score += 3.0;
+      }
+    }
+
+    // 7. Penentu seri ringan berdasarkan rating.
+    if (cand.imdbRating != null && cand.imdbRating! > 0) {
+      score += cand.imdbRating! * 0.4;
+    }
+
+    if (score > 0) {
+      scored.add((title: cand, score: score));
+    }
+  }
+
+  scored.sort((a, b) {
+    final cmp = b.score.compareTo(a.score);
+    if (cmp != 0) return cmp;
+    return (b.title.imdbRating ?? 0).compareTo(a.title.imdbRating ?? 0);
+  });
+
+  return scored.take(limit).map((e) => e.title).toList();
+}

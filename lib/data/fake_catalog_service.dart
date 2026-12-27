@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/catalog.dart';
+import '../services/provider_helpers.dart';
 
 /// Provider layanan katalog. Default ke [FakeCatalogService] (data seed
 /// lokal, tanpa jaringan) supaya UI bisa dibangun dan diuji tanpa provider
@@ -429,6 +430,54 @@ class FakeCatalogService implements CatalogService {
 
   @override
   Future<List<Title>> refreshBrowse(BrowsePreset preset) => browse(preset);
+
+  @override
+  Future<List<Title>> fetchCollection(
+    CatalogCollection collection, {
+    int page = 1,
+  }) async {
+    if (page > 1) return const [];
+    final genre = collection.genre == null
+        ? null
+        : normalizeGenreKey(collection.genre!);
+    final matched = _titles.where((t) {
+      if (collection.mediaType != null && t.mediaType != collection.mediaType) {
+        return false;
+      }
+      if (genre != null && genre.isNotEmpty) {
+        return t.genres.any((g) => normalizeGenreKey(g) == genre);
+      }
+      if (collection.providerFilter == 'pusatfilm21') {
+        return isIndonesianTitle(t);
+      }
+      if (collection.providerFilter == 'samehadaku') {
+        return isAnimationOrAnimeTitle(t);
+      }
+      if (collection.curatedQueries.isNotEmpty) {
+        final norm = normalizeMatchTitle(t.title);
+        return collection.curatedQueries.any(
+          (q) => norm.contains(normalizeMatchTitle(q)),
+        );
+      }
+      return true;
+    }).toList();
+    if (matched.isNotEmpty) return matched;
+    if (collection.preset != null) return browse(collection.preset!);
+    return const [];
+  }
+
+  @override
+  Future<List<Title>> getSimilarTitles(Title title, {int limit = 10}) async {
+    final ranked = rankSimilarTitles(title, _titles, limit: limit);
+    if (ranked.isNotEmpty) return ranked;
+    return _titles
+        .where(
+          (t) =>
+              !(t.provider == title.provider && t.subjectId == title.subjectId),
+        )
+        .take(limit)
+        .toList();
+  }
 
   @override
   Future<bool> hasOnlineSubtitleSearch() async => false;

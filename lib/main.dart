@@ -79,7 +79,7 @@ class PilemApp extends StatelessWidget {
       title: 'Pilem',
       theme: pilemTheme,
       debugShowCheckedModeBanner: false,
-      home: const AppShell(),
+      home: const AppShell(showSplash: true),
     );
   }
 }

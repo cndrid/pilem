@@ -29,7 +29,6 @@ import 'package:pilem/screens/player_screen.dart';
 import 'package:pilem/screens/search_screen.dart';
 import 'package:pilem/services/playback_service.dart';
 import 'package:pilem/widgets/command_palette.dart';
-import 'package:pilem/widgets/poster_card.dart';
 import 'package:sqlite3/open.dart';
 
 /// Service pemutar palsu (pola test/playback_test.dart): semua aksi
@@ -222,7 +221,7 @@ void main() {
   /// Buka detail hasil pertama.
   Future<void> openFirstResult(WidgetTester tester) async {
     expect(find.text('Dune: Part Two'), findsWidgets);
-    await tester.tap(find.byType(PosterCard).first);
+    await tester.tap(find.text('Dune: Part Two').first);
     await tester.pumpAndSettle();
     expect(find.byType(DetailScreen), findsOneWidget);
   }
@@ -375,10 +374,12 @@ void main() {
       isTrue,
     );
 
-    // Buka Perpustakaan lewat tab kapsul di top header.
+    // Buka Perpustakaan lewat tab kapsul di top header lalu pilih tab Watchlist.
     await tester.tap(find.text('Perpustakaan').first);
     await tester.pumpAndSettle();
     expect(find.byType(LibraryScreen), findsOneWidget);
+    await tester.tap(find.text('Watchlist').first);
+    await tester.pumpAndSettle();
     expect(find.text('Dune: Part Two'), findsWidgets);
   });
 }
