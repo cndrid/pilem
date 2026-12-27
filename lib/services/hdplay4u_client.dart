@@ -24,6 +24,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 
 import '../models/catalog.dart';
+import 'hls_referer_proxy.dart';
 import 'remote_config.dart';
 
 const String hdPlay4uBrowserUserAgent =
@@ -290,6 +291,7 @@ class HdPlay4uClient {
     Dio? dio,
     String? baseUrl,
     Future<RemoteConfig> Function()? configProvider,
+    this._hlsProxy,
   }) : _dio =
            dio ??
            Dio(
@@ -308,6 +310,15 @@ class HdPlay4uClient {
 
   final Dio _dio;
   final String _baseUrl;
+  HlsRefererProxy? _hlsProxy;
+
+  /// Proxy HLS loopback: CDN menolak segmen tanpa Referer dan header
+  /// media_kit tidak sampai ke subrequest HLS mpv di Android, jadi stream
+  /// diputar lewat proxy yang menyuntikkan Referer+UA ke semua permintaan.
+  HlsRefererProxy get _proxy => _hlsProxy ??= HlsRefererProxy();
+
+  /// Tutup proxy HLS (mis. saat client dibuang di tes).
+  Future<void> close() async => _hlsProxy?.close();
   final Future<RemoteConfig> Function()? _configProvider;
 
   String get baseUrl => _baseUrl.replaceAll(RegExp(r'/+$'), '');
@@ -622,7 +633,7 @@ class HdPlay4uClient {
     final subjectId = release.resourceId ?? '';
     final season = release.seasonNumber ?? 0;
     final episode = release.episodeNumber ?? 0;
-    final cacheKey = '$subjectId|s${season}e$episode';
+    final cacheKey = '$subjectId|s${season}e$episode|${forDownload ? 'dl' : 'play'}';
     if (!bypassCache) {
       final cached = _resolveCache[cacheKey];
       if (cached != null && cached.expiresAt.isAfter(DateTime.now())) {
@@ -651,12 +662,18 @@ class HdPlay4uClient {
           userMessage: 'Stream HDPlay4u belum tersedia untuk judul ini.',
         );
       }
+      final headers = {
+        'Referer': '${page.base}/',
+        'User-Agent': hdPlay4uBrowserUserAgent,
+      };
+      // Untuk unduhan, URL langsung + header diteruskan ke pengunduh;
+      // untuk pemutaran, lewat proxy loopback agar segmen ikut ber-Referer.
+      final playUrl = forDownload
+          ? url
+          : await _proxy.register(url, headers: headers);
       final resolved = HdPlay4uResolved(
-        url: url,
-        headers: {
-          'Referer': '${page.base}/',
-          'User-Agent': hdPlay4uBrowserUserAgent,
-        },
+        url: playUrl,
+        headers: headers,
         label: 'HDPlay4u ${release.quality.label}',
       );
       _resolveCache[cacheKey] = (

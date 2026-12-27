@@ -1478,7 +1478,9 @@ class RealCatalogService implements CatalogService {
         headers: resolved.headers,
         subtitles: resolvedSubtitle == null ? const [] : [resolvedSubtitle],
         selectedSubtitle: resolvedSubtitle,
-        maxHeight: null, // HDPlay4u: tanpa DASH.
+        // HDPlay4u satu master HLS adaptif: batasi trek awal mpv ke
+        // kualitas rilis terpilih (default 720p), naik manual tetap bisa.
+        maxHeight: maxHeightForQuality(wanted),
         isDash: false,
         title: title,
         seasonNumber: release.seasonNumber,

@@ -575,8 +575,9 @@ List<SubtitleTrack> sortSubtitlesPreferIndonesian(List<SubtitleTrack> tracks) {
 /// Pilih rilis default terbaik:
 /// - MovieBox: utamakan 480p (non-DASH dulu) agar pemutaran non-VIP tidak
 ///   terpotong 15 menit.
-/// - HDPlay4u: utamakan 1080p paling ringan (ukuran terkecil), lalu 720p paling
-///   ringan agar tidak otomatis memuat file 4K berukuran puluhan GB.
+/// - HDPlay4u: utamakan 720p paling ringan agar stream cepat mulai dan tidak
+///   buffering sejak awal; pengguna tetap bisa naik ke 1080p manual. Berikutnya
+///   1080p paling ringan, agar tidak otomatis memuat file 4K puluhan GB.
 /// - Provider lain: rilis pertama.
 Release? pickPreferredRelease(List<Release> releases) {
   if (releases.isEmpty) return null;
@@ -593,15 +594,15 @@ Release? pickPreferredRelease(List<Release> releases) {
     return releases.first;
   }
   if (provider == 'hdplay4u') {
-    final p1080 =
-        releases.where((r) => r.quality == ReleaseQuality.p1080).toList();
-    if (p1080.isNotEmpty) {
-      return _pickLightest(p1080);
-    }
     final p720 =
         releases.where((r) => r.quality == ReleaseQuality.p720).toList();
     if (p720.isNotEmpty) {
       return _pickLightest(p720);
+    }
+    final p1080 =
+        releases.where((r) => r.quality == ReleaseQuality.p1080).toList();
+    if (p1080.isNotEmpty) {
+      return _pickLightest(p1080);
     }
     final topQuality = releases.first.quality;
     final sameTop = releases.where((r) => r.quality == topQuality).toList();
