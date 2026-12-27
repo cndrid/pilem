@@ -31,8 +31,8 @@ import 'services/playback_service.dart';
 import 'services/provider_helpers.dart';
 import 'utils/platform_info.dart';
 import 'widgets/command_palette.dart';
-import 'widgets/pilem_glass.dart';
 import 'widgets/pilem_motion.dart';
+import 'widgets/pilem_splash_video.dart';
 import 'widgets/poster_card.dart';
 
 /// Layar-layar utama Pilem (4 tab utama: Beranda, Cari, Perpustakaan, Pengaturan,
@@ -262,7 +262,7 @@ final toastProvider = NotifierProvider<ToastNotifier, List<ToastMessage>>(
 class AppShell extends ConsumerStatefulWidget {
   const AppShell({super.key, this.showSplash = false});
 
-  /// Tampilkan splash pembuka stroke-draw sekali saat cold launch
+  /// Tampilkan splash pembuka video logo sekali saat cold launch
   /// (`main.dart` memasang `true`; default `false` agar tes tidak tertunda).
   final bool showSplash;
 
@@ -846,7 +846,7 @@ class _AppShellState extends ConsumerState<AppShell> {
                 _ToastOverlay(compact: compact),
                 if (_showSplashOverlay)
                   Positioned.fill(
-                    child: PilemSplashOverlay(
+                    child: PilemSplashVideoOverlay(
                       onFinished: () {
                         if (mounted) setState(() => _showSplashOverlay = false);
                       },
