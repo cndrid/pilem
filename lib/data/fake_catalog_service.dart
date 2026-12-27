@@ -5,7 +5,7 @@ import '../models/catalog.dart';
 /// Provider layanan katalog. Default ke [FakeCatalogService] (data seed
 /// lokal, tanpa jaringan) supaya UI bisa dibangun dan diuji tanpa provider
 /// nyata. Aplikasi produksi MENG-OVERRIDE provider ini dengan layanan
-/// nyata (MovieBox + 4KHDHub) di `main.dart` lewat
+/// nyata (MovieBox + HDPlay4u) di `main.dart` lewat
 /// `realCatalogServiceProvider`; tes meng-override dengan Fake ini.
 final catalogServiceProvider = Provider<CatalogService>((ref) {
   return FakeCatalogService();
@@ -60,7 +60,7 @@ class FakeCatalogService implements CatalogService {
       seasonCount: null,
     ),
     const Title(
-      provider: '4khdhub',
+      provider: 'hdplay4u',
       subjectId: 'kh-film-parasite',
       mediaType: MediaType.movie,
       title: 'Parasite',
@@ -96,7 +96,7 @@ class FakeCatalogService implements CatalogService {
       seasonCount: null,
     ),
     const Title(
-      provider: '4khdhub',
+      provider: 'hdplay4u',
       subjectId: 'kh-film-dark-knight',
       mediaType: MediaType.movie,
       title: 'The Dark Knight',
@@ -150,7 +150,7 @@ class FakeCatalogService implements CatalogService {
       seasonCount: 2,
     ),
     const Title(
-      provider: '4khdhub',
+      provider: 'hdplay4u',
       subjectId: 'kh-series-squid-game',
       mediaType: MediaType.series,
       title: 'Squid Game',

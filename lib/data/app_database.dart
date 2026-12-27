@@ -152,7 +152,7 @@ class AppDatabase extends _$AppDatabase {
   }
 
   @override
-  int get schemaVersion => 5;
+  int get schemaVersion => 6;
 
   @override
   MigrationStrategy get migration {
@@ -275,6 +275,28 @@ class AppDatabase extends _$AppDatabase {
             );
           }
         }
+        if (from < 6) {
+          // 4KHDHub diganti HDPlay4u: ganti baris provider, pertahankan
+          // status aktif/nonaktif pilihan pengguna.
+          final now = DateTime.now().millisecondsSinceEpoch;
+          final oldRow = await (select(
+            providers,
+          )..where((t) => t.providerKey.equals('4khdhub'))).getSingleOrNull();
+          await into(providers).insert(
+            ProvidersCompanion.insert(
+              providerKey: 'hdplay4u',
+              displayName: 'HDPlay4u',
+              enabled: Value(oldRow?.enabled ?? true),
+              sortOrder: const Value(1),
+              createdAt: now,
+              updatedAt: now,
+            ),
+            mode: InsertMode.insertOrIgnore,
+          );
+          await (delete(
+            providers,
+          )..where((t) => t.providerKey.equals('4khdhub'))).go();
+        }
       },
       beforeOpen: (details) async {
         // WAJIB (schema.sql): agar ON DELETE CASCADE / SET NULL berlaku.
@@ -301,8 +323,8 @@ class AppDatabase extends _$AppDatabase {
           updatedAt: now,
         ),
         ProvidersCompanion.insert(
-          providerKey: '4khdhub',
-          displayName: '4KHDHub',
+          providerKey: 'hdplay4u',
+          displayName: 'HDPlay4u',
           enabled: const Value(true),
           sortOrder: const Value(1),
           createdAt: now,
