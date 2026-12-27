@@ -44,8 +44,7 @@ Dio _mockDio(_Route route) {
         try {
           final result = route(options);
           final status = (result['status'] as int?) ?? 200;
-          final headersMap =
-              result['headers'] as Map<String, List<String>>?;
+          final headersMap = result['headers'] as Map<String, List<String>>?;
           final headers = headersMap == null
               ? Headers()
               : Headers.fromMap(headersMap);
@@ -72,9 +71,7 @@ Dio _mockDio(_Route route) {
         } on DioException catch (e) {
           handler.reject(e);
         } catch (e) {
-          handler.reject(
-            DioException(requestOptions: options, error: e),
-          );
+          handler.reject(DioException(requestOptions: options, error: e));
         }
       },
     ),
@@ -158,8 +155,7 @@ Map<String, Object?> _movieBoxRoute(RequestOptions options) {
             'codecName': 'hevc',
             'size': '1500000000',
             'resolutions': '1080,720,480',
-            'url':
-                'https://macdn.aoneroom.com/other/2026/10/10/80da52722ee7de7a4303290af6783424.mp4',
+            'url': 'https://macdn.aoneroom.com/other/2026/10/10/80da52722ee7de7a4303290af6783424.mp4',
             'signCookie': cookie,
           },
         ],
@@ -256,8 +252,7 @@ Map<String, Object?> _movieBoxRoute(RequestOptions options) {
             'firstSize': '675055348',
             'resourceId': 'single',
             'codecName': 'hevc',
-            'resourceLink':
-                'https://source.example/Inception-480P-h265',
+            'resourceLink': 'https://source.example/Inception-480P-h265',
           },
         ],
       },
@@ -291,10 +286,7 @@ void main() {
   group('MD5 / HMAC-MD5 murni Dart', () {
     test('vektor MD5 standar', () {
       expect(md5Hex(utf8.encode('')), 'd41d8cd98f00b204e9800998ecf8427e');
-      expect(
-        md5Hex(utf8.encode('abc')),
-        '900150983cd24fb0d6963f7d28e17f72',
-      );
+      expect(md5Hex(utf8.encode('abc')), '900150983cd24fb0d6963f7d28e17f72');
       expect(
         md5Hex(utf8.encode('The quick brown fox jumps over the lazy dog')),
         '9e107d9d372bb6826bd81d3542a419d6',
@@ -352,21 +344,65 @@ void main() {
   group('Pembersih judul + bahasa', () {
     test('bersihkan tag, dub, season, resolusi; tahun dipertahankan', () {
       expect(cleanMovieboxTitle('[Dub] Attack on Titan'), 'Attack on Titan');
-      expect(cleanMovieboxTitle('[Dub] [1080p] Solo Leveling'), 'Solo Leveling');
-      expect(cleanMovieboxTitle('Inception (2010)'), 'Inception (2010)');
       expect(
-        cleanMovieboxTitle("Movie Name (Director's Cut)"),
-        'Movie Name',
+        cleanMovieboxTitle('[Dub] [1080p] Solo Leveling'),
+        'Solo Leveling',
       );
+      expect(cleanMovieboxTitle('Inception (2010)'), 'Inception (2010)');
+      expect(cleanMovieboxTitle("Movie Name (Director's Cut)"), 'Movie Name');
       expect(cleanMovieboxTitle('Dune [2021]'), 'Dune');
       expect(cleanMovieboxTitle('Movie - Hindi Dub'), 'Movie');
       expect(cleanMovieboxTitle('Breaking Bad S01'), 'Breaking Bad');
       expect(cleanMovieboxTitle('Dark Season 2'), 'Dark');
-      expect(
-        cleanMovieboxTitle('Interstellar_1080P'),
-        'Interstellar',
-      );
+      expect(cleanMovieboxTitle('Interstellar_1080P'), 'Interstellar');
       expect(cleanMovieboxTitle('Interstellar'), 'Interstellar');
+    });
+
+    test('bersihkan penanda season/episode + subtitle + kualitas', () {
+      expect(
+        cleanDisplayTitle('VisionQuest S01 - EP01 No Strings'),
+        'VisionQuest',
+      );
+      expect(
+        cleanDisplayTitle('Dexter: Resurrection S01 - EP01 A Beating Heart...'),
+        'Dexter: Resurrection',
+      );
+      expect(
+        cleanDisplayTitle('Dexter: Resurrection S01E01'),
+        'Dexter: Resurrection',
+      );
+      expect(cleanDisplayTitle('Wednesday Season 1 Episode 1'), 'Wednesday');
+      expect(
+        cleanDisplayTitle('#Zombie Sagashitemasu Episode 1 Subtitle Indonesia'),
+        'Zombie Sagashitemasu',
+      );
+      expect(cleanDisplayTitle('Judul Film Sub Indo'), 'Judul Film');
+      expect(cleanDisplayTitle('Judul Film 1080p WEB-DL'), 'Judul Film');
+      expect(cleanDisplayTitle('Judul Film [720p] HDRip'), 'Judul Film');
+      expect(cleanDisplayTitle('Serial Bagus EP12'), 'Serial Bagus');
+      expect(cleanDisplayTitle('Serial Bagus E12'), 'Serial Bagus');
+    });
+
+    test('judul sah berangka/titik dua tidak diubah', () {
+      expect(cleanDisplayTitle('Dexter: Resurrection'), 'Dexter: Resurrection');
+      expect(cleanDisplayTitle('1917'), '1917');
+      expect(cleanDisplayTitle('Se7en'), 'Se7en');
+      expect(cleanDisplayTitle('Blade Runner 2049'), 'Blade Runner 2049');
+      expect(cleanDisplayTitle('The End'), 'The End');
+    });
+
+    test('kueri subtitle bersih tanpa tahun kurung', () {
+      expect(
+        subtitleSearchQuery('VisionQuest S01 - EP01 No Strings'),
+        'VisionQuest',
+      );
+      expect(subtitleSearchQuery('Inception (2010)'), 'Inception');
+      expect(
+        subtitleSearchQuery(
+          '#Zombie Sagashitemasu Episode 1 Subtitle Indonesia',
+        ),
+        'Zombie Sagashitemasu',
+      );
     });
 
     test('pemetaan bahasa ke kode ISO', () {
@@ -402,7 +438,10 @@ void main() {
       const hlsCookie =
           'Edge-Cache-Cookie=urlprefix=aHR0cHM6Ly9zYmNkbjMuaGFrdW5heW1hdGF0YS5jb20vaGxzLzUyODM0MjAzNzkzODAzMzU1NzYtMS0xLTcyMC05NDYv:sign=9d668fe770e7d41d067f80422544d47e:t=1791308037';
       expect(resolveDashManifestFromPolicy(hlsCookie), isNull);
-      expect(resolveDashManifestFromPolicy('CloudFront-Policy=invalid!!'), isNull);
+      expect(
+        resolveDashManifestFromPolicy('CloudFront-Policy=invalid!!'),
+        isNull,
+      );
     });
 
     test('deteksi klip pengumuman', () {
@@ -440,50 +479,52 @@ void main() {
       expect(results[0].provider, 'moviebox');
     });
 
-    test('browse & detail: ekstrak backdropUrl, rating, dan genre string',
-        () async {
-      final dio = _mockDio((options) {
-        if (options.uri.path.contains('visitor-login')) {
-          return {
-            'data': {'token': _jwt(), 'uid': '123'},
-          };
-        }
-        if (options.uri.path.contains('tab-operating')) {
-          return {
-            'data': {
-              'items': [
-                {
-                  'banner': {
-                    'banners': [
-                      {
-                        'image': {'url': '//cdn.example.com/banner.jpg'},
-                        'subject': {
-                          'subjectId': '777',
-                          'title': 'Film Nusantara',
-                          'subjectType': 1,
-                          'releaseDate': '2025-02-01',
-                          'cover': {'url': '//cdn.example.com/poster.jpg'},
-                          'imdbRatingValue': 8.4,
-                          'genre': 'Drama, Petualangan',
+    test(
+      'browse & detail: ekstrak backdropUrl, rating, dan genre string',
+      () async {
+        final dio = _mockDio((options) {
+          if (options.uri.path.contains('visitor-login')) {
+            return {
+              'data': {'token': _jwt(), 'uid': '123'},
+            };
+          }
+          if (options.uri.path.contains('tab-operating')) {
+            return {
+              'data': {
+                'items': [
+                  {
+                    'banner': {
+                      'banners': [
+                        {
+                          'image': {'url': '//cdn.example.com/banner.jpg'},
+                          'subject': {
+                            'subjectId': '777',
+                            'title': 'Film Nusantara',
+                            'subjectType': 1,
+                            'releaseDate': '2025-02-01',
+                            'cover': {'url': '//cdn.example.com/poster.jpg'},
+                            'imdbRatingValue': 8.4,
+                            'genre': 'Drama, Petualangan',
+                          },
                         },
-                      },
-                    ],
+                      ],
+                    },
                   },
-                },
-              ],
-            },
-          };
-        }
-        return _movieBoxRoute(options);
-      });
-      final client = MovieBoxClient(dio: dio);
-      final feed = await client.browse();
-      expect(feed.length, 1);
-      expect(feed.first.posterUrl, 'https://cdn.example.com/poster.jpg');
-      expect(feed.first.backdropUrl, 'https://cdn.example.com/banner.jpg');
-      expect(feed.first.imdbRating, 8.4);
-      expect(feed.first.genres, ['Drama', 'Petualangan']);
-    });
+                ],
+              },
+            };
+          }
+          return _movieBoxRoute(options);
+        });
+        final client = MovieBoxClient(dio: dio);
+        final feed = await client.browse();
+        expect(feed.length, 1);
+        expect(feed.first.posterUrl, 'https://cdn.example.com/poster.jpg');
+        expect(feed.first.backdropUrl, 'https://cdn.example.com/banner.jpg');
+        expect(feed.first.imdbRating, 8.4);
+        expect(feed.first.genres, ['Drama', 'Petualangan']);
+      },
+    );
 
     test('sesi pengunjung dipakai ulang (satu kali login)', () async {
       var logins = 0;
@@ -497,8 +538,7 @@ void main() {
       expect(logins, 1);
     });
 
-    test('streams: gabung 3 sumber, non-DASH dulu lalu DASH, urut resolusi',
-        () async {
+    test('streams: gabung 3 sumber, non-DASH dulu lalu DASH, urut resolusi', () async {
       final client = MovieBoxClient(dio: _mockDio(_movieBoxRoute));
       final releases = await client.streams('123');
       // Detektor 2 + play-info 3 + resource 1 = 6 rilis; non-DASH didahulukan.
@@ -555,8 +595,7 @@ void main() {
                   'format': 'MP4',
                   'codecName': 'h264',
                   'resolutions': '480',
-                  'url':
-                      'https://macdn.aoneroom.com/other/2026/09/01/9a0461bc39da389663bf3dbb17091d3f.mp4',
+                  'url': 'https://macdn.aoneroom.com/other/2026/09/01/9a0461bc39da389663bf3dbb17091d3f.mp4',
                   'signCookie': '',
                 },
               ],
@@ -597,7 +636,6 @@ void main() {
     });
   });
 
-
   group('TmdbClient', () {
     test('tanpa kunci: enrichment dilewati diam-diam, tanpa error', () async {
       var called = false;
@@ -610,10 +648,7 @@ void main() {
           },
         ),
       );
-      final tmdb = TmdbClient(
-        dio: dio,
-        apiKeyProvider: () async => null,
-      );
+      final tmdb = TmdbClient(dio: dio, apiKeyProvider: () async => null);
       const details = TitleDetails(
         title: Title(
           provider: 'moviebox',
@@ -641,6 +676,68 @@ void main() {
       final enriched = await tmdb.enrich(details);
       expect(enriched.details.title.title, 'Dune');
     });
+
+    test('enrichTitleImages: poster/backdrop TMDB diprioritaskan', () async {
+      final dio = Dio();
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            handler.resolve(
+              Response(
+                requestOptions: options,
+                statusCode: 200,
+                data: {
+                  'results': [
+                    {
+                      'id': 42,
+                      'release_date': '2026-01-01',
+                      'poster_path': '/poster.jpg',
+                      'backdrop_path': '/backdrop.jpg',
+                    },
+                  ],
+                },
+              ),
+            );
+          },
+        ),
+      );
+      final tmdb = TmdbClient(
+        dio: dio,
+        apiKeyProvider: () async => 'kunci-uji',
+      );
+      const title = Title(
+        provider: 'pusatfilm21',
+        subjectId: 'x',
+        mediaType: MediaType.movie,
+        title: 'Harusnya Horror',
+        releaseYear: 2026,
+        posterUrl: 'https://provider.example/poster-rusak.jpg',
+      );
+      final enriched = await tmdb.enrichTitleImages(title);
+      expect(enriched.posterUrl, 'https://image.tmdb.org/t/p/w500/poster.jpg');
+      expect(
+        enriched.backdropUrl,
+        'https://image.tmdb.org/t/p/w1280/backdrop.jpg',
+      );
+      expect(enriched.provider, 'pusatfilm21');
+    });
+
+    test(
+      'enrichTitleImages tanpa kunci: gambar provider dipertahankan',
+      () async {
+        final tmdb = TmdbClient(apiKeyProvider: () async => null);
+        const title = Title(
+          provider: 'samehadaku',
+          subjectId: 'y',
+          mediaType: MediaType.series,
+          title: 'Anime Contoh',
+          posterUrl: 'https://provider.example/p.jpg',
+        );
+        final enriched = await tmdb.enrichTitleImages(title);
+        expect(enriched.posterUrl, 'https://provider.example/p.jpg');
+        expect(enriched.backdropUrl, isNull);
+      },
+    );
   });
 
   group('RealCatalogService (failover + cache)', () {
@@ -760,10 +857,7 @@ void main() {
         ),
       ];
       // Default HDPlay4u 720p agar stream cepat mulai; 1080p manual.
-      expect(
-        pickPreferredRelease(khReleases)?.filename,
-        'Film 720p',
-      );
+      expect(pickPreferredRelease(khReleases)?.filename, 'Film 720p');
       expect(
         pickPreferredRelease([khReleases.first, khReleases[1]])?.quality,
         ReleaseQuality.p1080,
@@ -772,7 +866,11 @@ void main() {
       final sortedSubs = sortSubtitlesPreferIndonesian(const [
         SubtitleTrack(name: 'Spanish', url: 'https://s/es.srt', language: 'es'),
         SubtitleTrack(name: 'English', url: 'https://s/en.srt', language: 'en'),
-        SubtitleTrack(name: 'Indonesian', url: 'https://s/id.srt', language: 'id'),
+        SubtitleTrack(
+          name: 'Indonesian',
+          url: 'https://s/id.srt',
+          language: 'id',
+        ),
       ]);
       expect(sortedSubs.map((s) => s.language).toList(), ['id', 'en', 'es']);
     });
@@ -857,46 +955,44 @@ void main() {
       final failingKh = HdPlay4uClient(
         dio: _mockDio((options) => throw _connectionError(options)),
       );
-      final service = serviceWith(
-        movieBox: failingMb,
-        hdPlay4u: failingKh,
-      );
+      final service = serviceWith(movieBox: failingMb, hdPlay4u: failingKh);
       await expectLater(
         service.searchTitles('inception'),
         throwsA(isA<ProviderException>()),
       );
     });
 
-    test('TTL cache stream: panggilan kedua dari cache, refresh memanggil ulang',
-        () async {
-      var requests = 0;
-      final mb = MovieBoxClient(
-        dio: _mockDio((options) {
-          requests++;
-          return _movieBoxRoute(options);
-        }),
-      );
-      final kh = HdPlay4uClient(
-        dio: _mockDio((options) => {'data': _hdPlay4uSearchJson}),
-      );
-      final service = serviceWith(movieBox: mb, hdPlay4u: kh);
+    test(
+      'TTL cache stream: panggilan kedua dari cache, refresh memanggil ulang',
+      () async {
+        var requests = 0;
+        final mb = MovieBoxClient(
+          dio: _mockDio((options) {
+            requests++;
+            return _movieBoxRoute(options);
+          }),
+        );
+        final kh = HdPlay4uClient(
+          dio: _mockDio((options) => {'data': _hdPlay4uSearchJson}),
+        );
+        final service = serviceWith(movieBox: mb, hdPlay4u: kh);
 
-      final first = await service.getStreams('moviebox', '123');
-      expect(first.length, 6);
-      final afterFirst = requests;
-      expect(afterFirst, 4); // login + detail + play-info + resource.
+        final first = await service.getStreams('moviebox', '123');
+        expect(first.length, 6);
+        final afterFirst = requests;
+        expect(afterFirst, 4); // login + detail + play-info + resource.
 
-      final second = await service.getStreams('moviebox', '123');
-      expect(second.length, first.length);
-      expect(requests, afterFirst); // Tidak ada request baru.
+        final second = await service.getStreams('moviebox', '123');
+        expect(second.length, first.length);
+        expect(requests, afterFirst); // Tidak ada request baru.
 
-      final refreshed = await service.refreshStreams('moviebox', '123');
-      expect(refreshed.length, first.length);
-      expect(requests, greaterThan(afterFirst)); // Lewati cache.
-    });
+        final refreshed = await service.refreshStreams('moviebox', '123');
+        expect(refreshed.length, first.length);
+        expect(requests, greaterThan(afterFirst)); // Lewati cache.
+      },
+    );
 
-    test('browse terpadu: gabungkan film Indonesia MovieBox + rilisan luar HDPlay4u',
-        () async {
+    test('browse terpadu: gabungkan film Indonesia MovieBox + rilisan luar HDPlay4u', () async {
       final mb = MovieBoxClient(
         dio: _mockDio((options) {
           if (options.uri.path.contains('visitor-login')) {
@@ -940,16 +1036,28 @@ void main() {
       final trending = await service.browse(BrowsePreset.trending);
       // Pengabdi Setan 2 (MovieBox Indo) + Inception & Breaking Bad (HDPlay4u).
       expect(trending.length, 3);
-      expect(trending.any((t) => t.title == 'Pengabdi Setan 2' && t.provider == 'moviebox'), isTrue);
-      expect(trending.any((t) => t.title == 'Inception' && t.provider == 'hdplay4u'), isTrue);
-      expect(trending.any((t) => t.title == 'Breaking Bad' && t.provider == 'hdplay4u'), isTrue);
+      expect(
+        trending.any(
+          (t) => t.title == 'Pengabdi Setan 2' && t.provider == 'moviebox',
+        ),
+        isTrue,
+      );
+      expect(
+        trending.any((t) => t.title == 'Inception' && t.provider == 'hdplay4u'),
+        isTrue,
+      );
+      expect(
+        trending.any(
+          (t) => t.title == 'Breaking Bad' && t.provider == 'hdplay4u',
+        ),
+        isTrue,
+      );
       final seriesOnly = await service.browse(BrowsePreset.topRatedSeries);
       expect(seriesOnly.length, 1);
       expect(seriesOnly.first.mediaType, MediaType.series);
     });
 
-    test('getSubtitles HDPlay4u mengambil subtitle Indonesia dari MovieBox (gagal tetap aman)',
-        () async {
+    test('getSubtitles HDPlay4u mengambil subtitle Indonesia dari MovieBox (gagal tetap aman)', () async {
       final mb = MovieBoxClient(dio: _mockDio(_movieBoxRoute));
       final kh = HdPlay4uClient(
         dio: _mockDio((options) => {'data': _hdPlay4uSearchJson}),
@@ -1010,148 +1118,177 @@ void main() {
       expect(utf8.decode(plainOut!.bytes), srtText);
     });
 
-    test('SubSourceClient tanpa API key tetap mencari lewat perantara Pilem', () async {
-      var calls = 0;
-      final client = SubSourceClient(
-        dio: _mockDio((options) {
-          calls++;
-          return {};
-        }),
-        apiKeyProvider: () async => '',
-      );
-      final results = await client.searchSubtitles(title: 'Inception');
-      expect(results, isEmpty);
-      expect(calls, greaterThan(0));
-      expect(await client.hasApiKey(), isTrue);
-    });
+    test(
+      'SubSourceClient tanpa API key tetap mencari lewat perantara Pilem',
+      () async {
+        var calls = 0;
+        final client = SubSourceClient(
+          dio: _mockDio((options) {
+            calls++;
+            return {};
+          }),
+          apiKeyProvider: () async => '',
+        );
+        final results = await client.searchSubtitles(title: 'Inception');
+        expect(results, isEmpty);
+        expect(calls, greaterThan(0));
+        expect(await client.hasApiKey(), isTrue);
+      },
+    );
 
-    test('SubSourceClient + RealCatalogService fallback unduh & ekstrak .zip', () async {
-      const srtText = '1\n00:00:01,000 --> 00:00:03,000\nSubSource Indo\n';
-      final zipBytes = _buildTestZip(
-        fileName: 'Rare.2024.id.srt',
-        content: Uint8List.fromList(utf8.encode(srtText)),
-        deflate: true,
-      );
-
-      final dio = Dio();
-      dio.interceptors.add(
-        InterceptorsWrapper(
-          onRequest: (options, handler) {
-            final path = options.uri.path;
-            if (path.contains('/movies/search')) {
-              expect(options.headers['X-API-Key'], 'test-sub-key');
-              handler.resolve(
-                Response(
-                  requestOptions: options,
-                  statusCode: 200,
-                  data: {
-                    'data': [
-                      {
-                        'movieId': 777,
-                        'title': 'Rare Film',
-                        'year': 2024,
-                        'type': 'movie',
-                      },
-                    ],
-                  },
-                ),
-              );
-              return;
+    test(
+      'SubSourceClient kueri memakai judul bersih, season dari episode',
+      () async {
+        String? capturedQuery;
+        final client = SubSourceClient(
+          dio: _mockDio((options) {
+            if (options.uri.path.contains('/movies/search')) {
+              capturedQuery = options.queryParameters['q']?.toString();
             }
-            if (path.endsWith('/subtitles')) {
-              handler.resolve(
-                Response(
-                  requestOptions: options,
-                  statusCode: 200,
-                  data: {
-                    'data': [
-                      {
-                        'subtitleId': 9001,
-                        'language': 'indonesian',
-                        'releaseName': 'Rare.2024.1080p.WEB-DL',
-                        'downloadCount': 500,
-                      },
-                    ],
-                  },
-                ),
-              );
-              return;
-            }
-            if (path.endsWith('/subtitles/9001/download')) {
-              handler.resolve(
-                Response(
-                  requestOptions: options,
-                  statusCode: 200,
-                  data: zipBytes,
-                ),
-              );
-              return;
-            }
-            handler.reject(_connectionError(options));
-          },
-        ),
-      );
+            return {};
+          }),
+          apiKeyProvider: () async => '',
+        );
+        await client.searchSubtitles(
+          title: 'VisionQuest S01 - EP01 No Strings',
+          season: 1,
+          episode: 6,
+          language: 'indonesian',
+        );
+        expect(capturedQuery, 'VisionQuest');
+      },
+    );
 
-      final tempDir = Directory.systemTemp.createTempSync('pilem_ss_test_');
-      addTearDown(() => tempDir.deleteSync(recursive: true));
+    test(
+      'SubSourceClient + RealCatalogService fallback unduh & ekstrak .zip',
+      () async {
+        const srtText = '1\n00:00:01,000 --> 00:00:03,000\nSubSource Indo\n';
+        final zipBytes = _buildTestZip(
+          fileName: 'Rare.2024.id.srt',
+          content: Uint8List.fromList(utf8.encode(srtText)),
+          deflate: true,
+        );
 
-      final subSource = SubSourceClient(
-        dio: dio,
-        apiKeyProvider: () async => 'test-sub-key',
-        cacheDirProvider: () async => tempDir,
-      );
+        final dio = Dio();
+        dio.interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (options, handler) {
+              final path = options.uri.path;
+              if (path.contains('/movies/search')) {
+                expect(options.headers['X-API-Key'], 'test-sub-key');
+                handler.resolve(
+                  Response(
+                    requestOptions: options,
+                    statusCode: 200,
+                    data: {
+                      'data': [
+                        {
+                          'movieId': 777,
+                          'title': 'Rare Film',
+                          'year': 2024,
+                          'type': 'movie',
+                        },
+                      ],
+                    },
+                  ),
+                );
+                return;
+              }
+              if (path.endsWith('/subtitles')) {
+                handler.resolve(
+                  Response(
+                    requestOptions: options,
+                    statusCode: 200,
+                    data: {
+                      'data': [
+                        {
+                          'subtitleId': 9001,
+                          'language': 'indonesian',
+                          'releaseName': 'Rare.2024.1080p.WEB-DL',
+                          'downloadCount': 500,
+                        },
+                      ],
+                    },
+                  ),
+                );
+                return;
+              }
+              if (path.endsWith('/subtitles/9001/download')) {
+                handler.resolve(
+                  Response(
+                    requestOptions: options,
+                    statusCode: 200,
+                    data: zipBytes,
+                  ),
+                );
+                return;
+              }
+              handler.reject(_connectionError(options));
+            },
+          ),
+        );
 
-      final db = await _openTestDb();
-      addTearDown(db.close);
-      final failingMb = MovieBoxClient(
-        dio: _mockDio((options) => throw _connectionError(options)),
-      );
-      final kh = HdPlay4uClient(
-        dio: _mockDio((options) => {'data': _hdPlay4uSearchJson}),
-      );
-      final service = RealCatalogService(
-        movieBox: failingMb,
-        hdPlay4u: kh,
-        tmdb: TmdbClient(apiKeyProvider: () async => null),
-        subSource: subSource,
-        cache: CacheRepository(db),
-        db: db,
-      );
+        final tempDir = Directory.systemTemp.createTempSync('pilem_ss_test_');
+        addTearDown(() => tempDir.deleteSync(recursive: true));
 
-      final subs = await service.getSubtitles(
-        'hdplay4u',
-        '/movie/rare-2024',
-        '',
-        title: 'Rare Film',
-        releaseYear: 2024,
-      );
-      // getSubtitles saat Play tidak otomatis memuat SubSource — pengguna
-      // memilihnya sendiri dari menu Unduh Subtitle di pemutar.
-      expect(subs, isEmpty);
+        final subSource = SubSourceClient(
+          dio: dio,
+          apiKeyProvider: () async => 'test-sub-key',
+          cacheDirProvider: () async => tempDir,
+        );
 
-      final pfSubs = await service.getSubtitles(
-        'pusatfilm21',
-        'rare-2024',
-        '',
-        title: 'Rare Film',
-        releaseYear: 2024,
-      );
-      expect(pfSubs, isEmpty);
+        final db = await _openTestDb();
+        addTearDown(db.close);
+        final failingMb = MovieBoxClient(
+          dio: _mockDio((options) => throw _connectionError(options)),
+        );
+        final kh = HdPlay4uClient(
+          dio: _mockDio((options) => {'data': _hdPlay4uSearchJson}),
+        );
+        final service = RealCatalogService(
+          movieBox: failingMb,
+          hdPlay4u: kh,
+          tmdb: TmdbClient(apiKeyProvider: () async => null),
+          subSource: subSource,
+          cache: CacheRepository(db),
+          db: db,
+        );
 
-      final manualSubs = await service.searchOnlineSubtitles(
-        query: 'Rare Film',
-        language: 'indonesian',
-      );
-      expect(manualSubs.length, 1);
-      expect(manualSubs.first.url, 'subsource://9001');
-      expect(manualSubs.first.language, 'id');
+        final subs = await service.getSubtitles(
+          'hdplay4u',
+          '/movie/rare-2024',
+          '',
+          title: 'Rare Film',
+          releaseYear: 2024,
+        );
+        // getSubtitles saat Play tidak otomatis memuat SubSource — pengguna
+        // memilihnya sendiri dari menu Unduh Subtitle di pemutar.
+        expect(subs, isEmpty);
 
-      final prepared = await service.prepareSubtitle(manualSubs.first);
-      expect(prepared.localPath, isNotNull);
-      final file = File(prepared.localPath!);
-      expect(file.existsSync(), isTrue);
-      expect(file.readAsStringSync(), srtText);
-    });
+        final pfSubs = await service.getSubtitles(
+          'pusatfilm21',
+          'rare-2024',
+          '',
+          title: 'Rare Film',
+          releaseYear: 2024,
+        );
+        expect(pfSubs, isEmpty);
+
+        final manualSubs = await service.searchOnlineSubtitles(
+          query: 'Rare Film',
+          language: 'indonesian',
+        );
+        expect(manualSubs.length, 1);
+        expect(manualSubs.first.url, 'subsource://9001');
+        expect(manualSubs.first.language, 'id');
+
+        final prepared = await service.prepareSubtitle(manualSubs.first);
+        expect(prepared.localPath, isNotNull);
+        final file = File(prepared.localPath!);
+        expect(file.existsSync(), isTrue);
+        expect(file.readAsStringSync(), srtText);
+      },
+    );
 
     test('SubSourceClient explicit language & RealCatalogService.searchOnlineSubtitles', () async {
       final requestedLangs = <String>[];
@@ -1175,7 +1312,8 @@ void main() {
               return;
             }
             if (path.endsWith('/subtitles')) {
-              final lang = options.queryParameters['language']?.toString() ?? '';
+              final lang =
+                  options.queryParameters['language']?.toString() ?? '';
               requestedLangs.add(lang);
               handler.resolve(
                 Response(
@@ -1291,7 +1429,8 @@ void main() {
               return;
             }
             if (path.endsWith('/subtitles')) {
-              final movieId = options.queryParameters['movieId']?.toString() ?? '';
+              final movieId =
+                  options.queryParameters['movieId']?.toString() ?? '';
               requestedMovieIds.add(movieId);
               final List<Map<String, dynamic>> payload;
               if (movieId == '135438') {
@@ -1506,54 +1645,56 @@ document.getElementById('robotlink').innerHTML = "//streamtape.net/get_video" + 
 </body></html>
 ''';
 
-    test('normalizePusatFilmBaseUrl & parser listing/detail/kotakajaib/streamtape', () {
-      expect(
-        normalizePusatFilmBaseUrl('  pusatfilm21.example.com/  '),
-        'https://pusatfilm21.example.com',
-      );
-      expect(normalizePusatFilmBaseUrl('   '), isNull);
+    test(
+      'normalizePusatFilmBaseUrl & parser listing/detail/kotakajaib/streamtape',
+      () {
+        expect(
+          normalizePusatFilmBaseUrl('  pusatfilm21.example.com/  '),
+          'https://pusatfilm21.example.com',
+        );
+        expect(normalizePusatFilmBaseUrl('   '), isNull);
 
-      final listed = parsePusatFilmListingHtml(
-        pfListingHtml,
-        baseUrl: 'https://new1.pusatfilm21info.com',
-      );
-      expect(listed.length, 2);
-      expect(listed[0].provider, 'pusatfilm21');
-      expect(listed[0].subjectId, 'agak-laen-2024');
-      expect(listed[0].title, 'Agak Laen (2024)');
-      expect(listed[0].releaseYear, 2024);
-      expect(
-        listed[0].posterUrl,
-        'https://image.tmdb.org/t/p/w500/agaklaen.jpg',
-      );
+        final listed = parsePusatFilmListingHtml(
+          pfListingHtml,
+          baseUrl: 'https://new1.pusatfilm21info.com',
+        );
+        expect(listed.length, 2);
+        expect(listed[0].provider, 'pusatfilm21');
+        expect(listed[0].subjectId, 'agak-laen-2024');
+        expect(listed[0].title, 'Agak Laen (2024)');
+        expect(listed[0].releaseYear, 2024);
+        expect(
+          listed[0].posterUrl,
+          'https://image.tmdb.org/t/p/w500/agaklaen.jpg',
+        );
 
-      final parsed = parsePusatFilmDetailsHtml(
-        pfDetailsHtml,
-        slug: '/movie/agak-laen-2024/',
-        baseUrl: 'https://new1.pusatfilm21info.com',
-      );
-      expect(parsed.title.title, 'Agak Laen');
-      expect(parsed.title.releaseYear, 2024);
-      expect(parsed.title.country, 'Indonesia');
-      expect(parsed.title.genres, ['Komedi', 'Horor']);
-      expect(parsed.title.overview, contains('rumah hantu'));
-      expect(parsed.embedId, 'ka987xyz');
+        final parsed = parsePusatFilmDetailsHtml(
+          pfDetailsHtml,
+          slug: '/movie/agak-laen-2024/',
+          baseUrl: 'https://new1.pusatfilm21info.com',
+        );
+        expect(parsed.title.title, 'Agak Laen');
+        expect(parsed.title.releaseYear, 2024);
+        expect(parsed.title.country, 'Indonesia');
+        expect(parsed.title.genres, ['Komedi', 'Horor']);
+        expect(parsed.title.overview, contains('rumah hantu'));
+        expect(parsed.embedId, 'ka987xyz');
 
-      final embed = parseKotakAjaibEmbedHtml(
-        kotakEmbedHtmlV1,
-        embedId: 'ka987xyz',
-      );
-      expect(embed.token, 'tok-stale-111');
-      expect(embed.servers, ['vikingfile-1080', 'streamtape', 'hydrax']);
+        final embed = parseKotakAjaibEmbedHtml(
+          kotakEmbedHtmlV1,
+          embedId: 'ka987xyz',
+        );
+        expect(embed.token, 'tok-stale-111');
+        expect(embed.servers, ['vikingfile-1080', 'streamtape', 'hydrax']);
 
-      final extracted = extractStreamtapeVideoUrl(streamtapeHtml);
-      expect(
-        extracted,
-        'https://streamtape.net/get_video?id=agak99&expires=999999&ip=1.2.3.4&token=st_ok_777',
-      );
+        final extracted = extractStreamtapeVideoUrl(streamtapeHtml);
+        expect(
+          extracted,
+          'https://streamtape.net/get_video?id=agak99&expires=999999&ip=1.2.3.4&token=st_ok_777',
+        );
 
-      // Uji HTML SSR Next.js nyata dari PusatFilm21 (badge di dalam <a> + komentar <!-- --> di <p>).
-      const nextJsListingHtml = '''
+        // Uji HTML SSR Next.js nyata dari PusatFilm21 (badge di dalam <a> + komentar <!-- --> di <p>).
+        const nextJsListingHtml = '''
 <a class="group block" href="/movie/agak-laen-menyala-pantiku-2025">
   <div>
     <img alt="Agak Laen: Menyala Pantiku!" src="https://image.tmdb.org/t/p/original/fPJ9.jpg" />
@@ -1562,57 +1703,58 @@ document.getElementById('robotlink').innerHTML = "//streamtape.net/get_video" + 
   <p class="mt-2">Agak Laen: Menyala Pantiku!<!-- --> (2025)</p>
 </a>
 ''';
-      final nextJsListed = parsePusatFilmListingHtml(
-        nextJsListingHtml,
-        baseUrl: 'https://new2.pusatfilm21info.com',
-      );
-      expect(nextJsListed.length, 1);
-      expect(nextJsListed.first.subjectId, 'agak-laen-menyala-pantiku-2025');
-      expect(nextJsListed.first.title, 'Agak Laen: Menyala Pantiku! (2025)');
-      expect(nextJsListed.first.releaseYear, 2025);
-      expect(
-        nextJsListed.first.posterUrl,
-        'https://image.tmdb.org/t/p/original/fPJ9.jpg',
-      );
+        final nextJsListed = parsePusatFilmListingHtml(
+          nextJsListingHtml,
+          baseUrl: 'https://new2.pusatfilm21info.com',
+        );
+        expect(nextJsListed.length, 1);
+        expect(nextJsListed.first.subjectId, 'agak-laen-menyala-pantiku-2025');
+        expect(nextJsListed.first.title, 'Agak Laen: Menyala Pantiku! (2025)');
+        expect(nextJsListed.first.releaseYear, 2025);
+        expect(
+          nextJsListed.first.posterUrl,
+          'https://image.tmdb.org/t/p/original/fPJ9.jpg',
+        );
 
-      // Uji <h1> dengan span "Nonton film sub Indo" + <img alt="Agak Laen">.
-      const nextJsDetailHtml = '''
+        // Uji <h1> dengan span "Nonton film sub Indo" + <img alt="Agak Laen">.
+        const nextJsDetailHtml = '''
 <html><body>
   <h1 class="mb-4"><span class="block">Nonton film sub Indo</span><img alt="Agak Laen" src="https://image.tmdb.org/t/p/w1280/logo.png"/></h1>
   <iframe src="https://kotakajaib.me/embed/3GmwBxlJB2pcRdA"></iframe>
 </body></html>
 ''';
-      final nextJsDetail = parsePusatFilmDetailsHtml(
-        nextJsDetailHtml,
-        slug: 'agak-laen-2024',
-        baseUrl: 'https://new2.pusatfilm21info.com',
-      );
-      expect(nextJsDetail.title.title, 'Agak Laen');
-      expect(nextJsDetail.embedId, '3GmwBxlJB2pcRdA');
+        final nextJsDetail = parsePusatFilmDetailsHtml(
+          nextJsDetailHtml,
+          slug: 'agak-laen-2024',
+          baseUrl: 'https://new2.pusatfilm21info.com',
+        );
+        expect(nextJsDetail.title.title, 'Agak Laen');
+        expect(nextJsDetail.embedId, '3GmwBxlJB2pcRdA');
 
-      // Uji pola asli Streamtape saat prefix dipotong menjadi get_vid + eo...
-      const splitGetVidHtml = '''
+        // Uji pola asli Streamtape saat prefix dipotong menjadi get_vid + eo...
+        const splitGetVidHtml = '''
 <script>
 document.getElementById('robotlink').innerHTML = '//streamtape.net/get_vid'+ ('xcdeo?id=eoXQO8xyL4IY3q3&expires=1797411071&ip=ABC&token=vdtZCF3pwXy_').substring(2).substring(1);
 </script>
 ''';
-      expect(
-        extractStreamtapeVideoUrl(splitGetVidHtml),
-        'https://streamtape.net/get_video?id=eoXQO8xyL4IY3q3&expires=1797411071&ip=ABC&token=vdtZCF3pwXy_',
-      );
+        expect(
+          extractStreamtapeVideoUrl(splitGetVidHtml),
+          'https://streamtape.net/get_video?id=eoXQO8xyL4IY3q3&expires=1797411071&ip=ABC&token=vdtZCF3pwXy_',
+        );
 
-      // Uji tepat pola ganda substring(3).substring(1) dari roadmap:
-      const doubleSubHtml = '''
+        // Uji tepat pola ganda substring(3).substring(1) dari roadmap:
+        const doubleSubHtml = '''
 <script>
 document.getElementById('robotlink').innerHTML = "//streamtape.net/get_video" + ''+ ('abcd?id=1&token=ok123').substring(3).substring(1);
 </script>
 ''';
-      expect(
-        extractStreamtapeVideoUrl(doubleSubHtml),
-        'https://streamtape.net/get_video?id=1&token=ok123',
-      );
-      expect(extractStreamtapeVideoUrl('<html>no video here</html>'), isNull);
-    });
+        expect(
+          extractStreamtapeVideoUrl(doubleSubHtml),
+          'https://streamtape.net/get_video?id=1&token=ok123',
+        );
+        expect(extractStreamtapeVideoUrl('<html>no video here</html>'), isNull);
+      },
+    );
 
     test('baseUrlProvider dinamis, retry 403 token basi, dan tanpa cache MP4 Streamtape', () async {
       var activeDomain = 'https://mirror1.pusatfilm.example';
@@ -1651,7 +1793,9 @@ document.getElementById('robotlink').innerHTML = "//streamtape.net/get_video" + 
             if (options.uri.host == 'kotakajaib.me' &&
                 options.uri.path == '/embed/ka987xyz') {
               embedRefererSent = options.headers['Referer']?.toString();
-              final html = sourceCalls == 0 ? kotakEmbedHtmlV1 : kotakEmbedHtmlV2;
+              final html = sourceCalls == 0
+                  ? kotakEmbedHtmlV1
+                  : kotakEmbedHtmlV2;
               handler.resolve(
                 Response(requestOptions: options, statusCode: 200, data: html),
               );
@@ -1764,7 +1908,9 @@ document.getElementById('robotlink').innerHTML = "//streamtape.net/get_video" + 
           return {'data': kotakEmbedHtmlV2};
         }
         if (options.uri.path == '/embed/ka987xyz/source/streamtape') {
-          return {'data': jsonEncode({'u': 'https://streamtape.net/e/ka987xyz'})};
+          return {
+            'data': jsonEncode({'u': 'https://streamtape.net/e/ka987xyz'}),
+          };
         }
         if (options.uri.host == 'streamtape.net') {
           pfStreamtapeCalls++;
@@ -1848,29 +1994,42 @@ document.getElementById('robotlink').innerHTML = "//streamtape.net/get_video" + 
       final agak = searchResults.firstWhere((t) => t.title == 'Agak Laen');
       expect(agak.provider, 'pusatfilm21');
       expect(
-        searchResults.any((t) => t.title == 'Siksa Kubur' && t.provider == 'moviebox'),
+        searchResults.any(
+          (t) => t.title == 'Siksa Kubur' && t.provider == 'moviebox',
+        ),
         isTrue,
       );
       expect(
-        searchResults.any((t) => t.title == 'Inception' && t.provider == 'hdplay4u'),
+        searchResults.any(
+          (t) => t.title == 'Inception' && t.provider == 'hdplay4u',
+        ),
         isTrue,
       );
 
       final browseResults = await service.browse(BrowsePreset.trending);
       expect(
-        browseResults.any((t) => t.title == 'Agak Laen' && t.provider == 'pusatfilm21'),
+        browseResults.any(
+          (t) => t.title == 'Agak Laen' && t.provider == 'pusatfilm21',
+        ),
         isTrue,
       );
       expect(
-        browseResults.any((t) => t.title == 'Agak Laen' && t.provider == 'moviebox'),
+        browseResults.any(
+          (t) => t.title == 'Agak Laen' && t.provider == 'moviebox',
+        ),
         isFalse,
       );
       expect(
-        browseResults.any((t) => t.title == 'Inception' && t.provider == 'hdplay4u'),
+        browseResults.any(
+          (t) => t.title == 'Inception' && t.provider == 'hdplay4u',
+        ),
         isTrue,
       );
 
-      final pfStreams = await service.getStreams('pusatfilm21', 'agak-laen-2024');
+      final pfStreams = await service.getStreams(
+        'pusatfilm21',
+        'agak-laen-2024',
+      );
       expect(pfStreams.length, 1);
       final source1 = await service.resolvePlaybackSource(pfStreams.first);
       final source2 = await service.resolvePlaybackSource(pfStreams.first);
@@ -1879,7 +2038,11 @@ document.getElementById('robotlink').innerHTML = "//streamtape.net/get_video" + 
       expect(pfStreamtapeCalls, 2); // Tidak boleh di-cache antar Play.
 
       // Subtitle PusatFilm21 aman (tidak melempar ProviderException.notFound).
-      final subs = await service.getSubtitles('pusatfilm21', 'agak-laen-2024', '');
+      final subs = await service.getSubtitles(
+        'pusatfilm21',
+        'agak-laen-2024',
+        '',
+      );
       expect(subs, isEmpty);
     });
   });
@@ -1918,7 +2081,11 @@ document.getElementById('robotlink').innerHTML = "//streamtape.net/get_video" + 
               'sub': 'sub720',
             },
           ],
-          'domains': ['sub360.sssrr.org', 'sub720.sssrr.org', 'sub1080.sssrr.org'],
+          'domains': [
+            'sub360.sssrr.org',
+            'sub720.sssrr.org',
+            'sub1080.sssrr.org',
+          ],
         },
       });
       final keyHex = md5Digest(utf8.encode('$userId:$slug:$md5Id'))
@@ -1953,7 +2120,10 @@ document.getElementById('robotlink').innerHTML = "//streamtape.net/get_video" + 
 
       // Pastikan token chunk tidak mengandung '=' dan memakai kunci digit-array
       // (hasil beda dari ASCII digit).
-      final tok = encryptHydraxChunkToken('/mp4/23125751/4/1523862830/2097152/0', 1523862830);
+      final tok = encryptHydraxChunkToken(
+        '/mp4/23125751/4/1523862830/2097152/0',
+        1523862830,
+      );
       expect(tok, isNotEmpty);
       expect(tok.contains('='), isFalse);
       final url = buildHydraxChunkUrl(
@@ -1967,155 +2137,169 @@ document.getElementById('robotlink').innerHTML = "//streamtape.net/get_video" + 
       expect(url, 'https://wx2otmghi24.sssrr.org/sora/1523862830/$tok');
     });
 
-    test('parseHydraxEmbedHtml dekripsi Latin-1 & urutkan resolusi tertinggi dulu', () {
-      final html = buildMockHydraxHtml(
-        slug: 'QCjKgO5H1g',
-        md5Id: 23125751,
-        userId: 13733,
-      );
-      final info = parseHydraxEmbedHtml(html);
-      expect(info, isNotNull);
-      expect(info!.slug, 'QCjKgO5H1g');
-      expect(info.md5Id, 23125751);
-      expect(info.sources.map((s) => s.label).toList(), ['1080p', '720p', '360p']);
-      expect(info.sources[0].domain, 'sub1080.sssrr.org');
-      expect(info.sources[0].size, 2000000);
-      expect(info.sources[1].domain, 'sub720.sssrr.org');
-      expect(parseHydraxEmbedHtml('<html>invalid</html>'), isNull);
-    });
+    test(
+      'parseHydraxEmbedHtml dekripsi Latin-1 & urutkan resolusi tertinggi dulu',
+      () {
+        final html = buildMockHydraxHtml(
+          slug: 'QCjKgO5H1g',
+          md5Id: 23125751,
+          userId: 13733,
+        );
+        final info = parseHydraxEmbedHtml(html);
+        expect(info, isNotNull);
+        expect(info!.slug, 'QCjKgO5H1g');
+        expect(info.md5Id, 23125751);
+        expect(info.sources.map((s) => s.label).toList(), [
+          '1080p',
+          '720p',
+          '360p',
+        ]);
+        expect(info.sources[0].domain, 'sub1080.sssrr.org');
+        expect(info.sources[0].size, 2000000);
+        expect(info.sources[1].domain, 'sub720.sssrr.org');
+        expect(parseHydraxEmbedHtml('<html>invalid</html>'), isNull);
+      },
+    );
 
-    test('HydraxStreamProxy melayani HEAD & GET Range lintas batas chunk', () async {
-      final fullPayload = Uint8List.fromList(
-        List.generate(28, (i) => (65 + i) % 256),
-      );
-      final part0Url = buildHydraxChunkUrl(
-        domain: 'cdn1.sssrr.org',
-        md5Id: 111,
-        resId: 4,
-        size: 28,
-        chunkSize: 16,
-        part: 0,
-      );
-      final part1Url = buildHydraxChunkUrl(
-        domain: 'cdn1.sssrr.org',
-        md5Id: 111,
-        resId: 4,
-        size: 28,
-        chunkSize: 16,
-        part: 1,
-      );
-
-      final cdnDio = Dio();
-      cdnDio.interceptors.add(
-        InterceptorsWrapper(
-          onRequest: (options, handler) {
-            final u = options.uri.toString();
-            if (u == part0Url) {
-              handler.resolve(
-                Response(
-                  requestOptions: options,
-                  statusCode: 200,
-                  data: fullPayload.sublist(0, 16),
-                ),
-              );
-              return;
-            }
-            if (u == part1Url) {
-              handler.resolve(
-                Response(
-                  requestOptions: options,
-                  statusCode: 200,
-                  data: fullPayload.sublist(16),
-                ),
-              );
-              return;
-            }
-            handler.reject(_connectionError(options));
-          },
-        ),
-      );
-
-      final proxy = HydraxStreamProxy(dio: cdnDio);
-      addTearDown(proxy.close);
-
-      final localUrl = await proxy.registerSession(
-        const HydraxStreamSession(
+    test(
+      'HydraxStreamProxy melayani HEAD & GET Range lintas batas chunk',
+      () async {
+        final fullPayload = Uint8List.fromList(
+          List.generate(28, (i) => (65 + i) % 256),
+        );
+        final part0Url = buildHydraxChunkUrl(
+          domain: 'cdn1.sssrr.org',
           md5Id: 111,
           resId: 4,
           size: 28,
-          domain: 'cdn1.sssrr.org',
           chunkSize: 16,
-        ),
-      );
+          part: 0,
+        );
+        final part1Url = buildHydraxChunkUrl(
+          domain: 'cdn1.sssrr.org',
+          md5Id: 111,
+          resId: 4,
+          size: 28,
+          chunkSize: 16,
+          part: 1,
+        );
 
-      final client = HttpClient();
-      addTearDown(() => client.close(force: true));
+        final cdnDio = Dio();
+        cdnDio.interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (options, handler) {
+              final u = options.uri.toString();
+              if (u == part0Url) {
+                handler.resolve(
+                  Response(
+                    requestOptions: options,
+                    statusCode: 200,
+                    data: fullPayload.sublist(0, 16),
+                  ),
+                );
+                return;
+              }
+              if (u == part1Url) {
+                handler.resolve(
+                  Response(
+                    requestOptions: options,
+                    statusCode: 200,
+                    data: fullPayload.sublist(16),
+                  ),
+                );
+                return;
+              }
+              handler.reject(_connectionError(options));
+            },
+          ),
+        );
 
-      final headReq = await client.openUrl('HEAD', Uri.parse(localUrl));
-      final headRes = await headReq.close();
-      expect(headRes.statusCode, 200);
-      expect(headRes.contentLength, 28);
-      expect(headRes.headers.value('accept-ranges'), 'bytes');
+        final proxy = HydraxStreamProxy(dio: cdnDio);
+        addTearDown(proxy.close);
 
-      final getReq = await client.openUrl('GET', Uri.parse(localUrl));
-      getReq.headers.set('Range', 'bytes=10-21');
-      final getRes = await getReq.close();
-      expect(getRes.statusCode, 206);
-      expect(getRes.headers.value('content-range'), 'bytes 10-21/28');
-      final received = <int>[];
-      await for (final chunk in getRes) {
-        received.addAll(chunk);
-      }
-      expect(received, fullPayload.sublist(10, 22));
-    });
+        final localUrl = await proxy.registerSession(
+          const HydraxStreamSession(
+            md5Id: 111,
+            resId: 4,
+            size: 28,
+            domain: 'cdn1.sssrr.org',
+            chunkSize: 16,
+          ),
+        );
 
-    test('PusatFilmClient memprioritaskan Hydrax di atas Streamtape saat tersedia', () async {
-      final hydraxHtml = buildMockHydraxHtml(
-        slug: 'QCjKgO5H1g',
-        md5Id: 999,
-        userId: 42,
-      );
-      final dio = _mockDio((options) {
-        if (options.uri.path == '/movie/agak-laen-2024') {
-          return {
-            'data':
-                '<h1>Agak Laen (2024)</h1><iframe src="https://kotakajaib.me/embed/ka777"></iframe>',
-          };
+        final client = HttpClient();
+        addTearDown(() => client.close(force: true));
+
+        final headReq = await client.openUrl('HEAD', Uri.parse(localUrl));
+        final headRes = await headReq.close();
+        expect(headRes.statusCode, 200);
+        expect(headRes.contentLength, 28);
+        expect(headRes.headers.value('accept-ranges'), 'bytes');
+
+        final getReq = await client.openUrl('GET', Uri.parse(localUrl));
+        getReq.headers.set('Range', 'bytes=10-21');
+        final getRes = await getReq.close();
+        expect(getRes.statusCode, 206);
+        expect(getRes.headers.value('content-range'), 'bytes 10-21/28');
+        final received = <int>[];
+        await for (final chunk in getRes) {
+          received.addAll(chunk);
         }
-        if (options.uri.host == 'kotakajaib.me' &&
-            options.uri.path == '/embed/ka777') {
-          return {
-            'data':
-                '<div data-token="tok-h"><button data-p="streamtape-1080"></button><button data-p="hydrax"></button></div>',
-          };
-        }
-        if (options.uri.host == 'kotakajaib.me' &&
-            options.uri.path == '/embed/ka777/source/hydrax') {
-          return {
-            'data': jsonEncode({'u': 'https://playhydrax.com/?v=QCjKgO5H1g'}),
-          };
-        }
-        if (options.uri.host == 'playhydrax.com') {
-          return {'data': hydraxHtml};
-        }
-        throw _connectionError(options);
-      });
+        expect(received, fullPayload.sublist(10, 22));
+      },
+    );
 
-      final client = PusatFilmClient(dio: dio);
-      addTearDown(client.close);
+    test(
+      'PusatFilmClient memprioritaskan Hydrax di atas Streamtape saat tersedia',
+      () async {
+        final hydraxHtml = buildMockHydraxHtml(
+          slug: 'QCjKgO5H1g',
+          md5Id: 999,
+          userId: 42,
+        );
+        final dio = _mockDio((options) {
+          if (options.uri.path == '/movie/agak-laen-2024') {
+            return {
+              'data': '<h1>Agak Laen (2024)</h1><iframe src="https://kotakajaib.me/embed/ka777"></iframe>',
+            };
+          }
+          if (options.uri.host == 'kotakajaib.me' &&
+              options.uri.path == '/embed/ka777') {
+            return {
+              'data': '<div data-token="tok-h"><button data-p="streamtape-1080"></button><button data-p="hydrax"></button></div>',
+            };
+          }
+          if (options.uri.host == 'kotakajaib.me' &&
+              options.uri.path == '/embed/ka777/source/hydrax') {
+            return {
+              'data': jsonEncode({'u': 'https://playhydrax.com/?v=QCjKgO5H1g'}),
+            };
+          }
+          if (options.uri.host == 'playhydrax.com') {
+            return {'data': hydraxHtml};
+          }
+          throw _connectionError(options);
+        });
 
-      final releases = await client.streams('agak-laen-2024');
-      expect(releases.length, 3);
-      expect(releases.first.filename, contains('Hydrax 1080p'));
-      expect(releases.first.quality, ReleaseQuality.p1080);
-      expect(releases.first.sizeBytes, 2000000);
-      expect(releases.last.quality, ReleaseQuality.p480); // 360p -> p480 bucket
+        final client = PusatFilmClient(dio: dio);
+        addTearDown(client.close);
 
-      final resolved = await client.resolveRelease(releases.first);
-      expect(resolved.server, 'hydrax');
-      expect(resolved.url, startsWith('http://127.0.0.1:'));
-      expect(resolved.url, endsWith('.mp4'));
-    });
+        final releases = await client.streams('agak-laen-2024');
+        expect(releases.length, 3);
+        expect(releases.first.filename, contains('Hydrax 1080p'));
+        expect(releases.first.quality, ReleaseQuality.p1080);
+        expect(releases.first.sizeBytes, 2000000);
+        expect(
+          releases.last.quality,
+          ReleaseQuality.p480,
+        ); // 360p -> p480 bucket
+
+        final resolved = await client.resolveRelease(releases.first);
+        expect(resolved.server, 'hydrax');
+        expect(resolved.url, startsWith('http://127.0.0.1:'));
+        expect(resolved.url, endsWith('.mp4'));
+      },
+    );
   });
 
   group('SamehadakuClient & integrasi katalog anime', () {
@@ -2196,7 +2380,8 @@ document.getElementById('robotlink').innerHTML = "//streamtape.net/get_video" + 
         '<iframe src="https://draft.blogger.com/video.g?token=AD6v5testToken"></iframe>',
       ),
     );
-    final shEpisodeBloggerHtml = '''
+    final shEpisodeBloggerHtml =
+        '''
 <html><body>
   <select class="mirror">
     <option value="$bloggerIframeEncoded">HD 720p</option>
@@ -2210,73 +2395,81 @@ var VIDEO_CONFIG = [[&quot;https://rr3---sn-demo.googlevideo.com/videoplayback?e
 </script>
 ''';
 
-    test('normalizeSamehadakuBaseUrl & parser listing/detail/streams/blogger', () {
-      expect(
-        normalizeSamehadakuBaseUrl(' samehadaku.org/ '),
-        'https://samehadaku.org',
-      );
-      expect(normalizeSamehadakuSlug('https://samehadaku.li/anime/black-clover-2nd-season/'), 'black-clover-2nd-season');
+    test(
+      'normalizeSamehadakuBaseUrl & parser listing/detail/streams/blogger',
+      () {
+        expect(
+          normalizeSamehadakuBaseUrl(' samehadaku.org/ '),
+          'https://samehadaku.org',
+        );
+        expect(
+          normalizeSamehadakuSlug(
+            'https://samehadaku.li/anime/black-clover-2nd-season/',
+          ),
+          'black-clover-2nd-season',
+        );
 
-      final items = parseSamehadakuListingHtml(
-        shListingHtml,
-        baseUrl: 'https://samehadaku.li',
-      );
-      expect(items.length, 2);
-      expect(items[0].provider, 'samehadaku');
-      expect(items[0].mediaType, MediaType.series);
-      expect(items[0].genres, ['Anime']);
-      expect(items[1].mediaType, MediaType.movie);
+        final items = parseSamehadakuListingHtml(
+          shListingHtml,
+          baseUrl: 'https://samehadaku.li',
+        );
+        expect(items.length, 2);
+        expect(items[0].provider, 'samehadaku');
+        expect(items[0].mediaType, MediaType.series);
+        expect(items[0].genres, ['Anime']);
+        expect(items[1].mediaType, MediaType.movie);
 
-      final parsed = parseSamehadakuDetailsHtml(
-        shSeriesDetailHtml,
-        slug: 'black-clover-2nd-season',
-        baseUrl: 'https://samehadaku.li',
-      );
-      expect(parsed.details.title.title, 'Black Clover 2nd Season');
-      expect(parsed.details.title.originalTitle, 'Black Clover Season 2');
-      expect(parsed.details.title.releaseYear, 2026);
-      expect(parsed.details.title.imdbRating, 8.72);
-      expect(parsed.details.title.genres, ['Anime', 'Action', 'Fantasy']);
-      expect(parsed.details.seasons.length, 1);
-      // Harus diurutkan ascending (1, lalu 2).
-      expect(parsed.episodeLinks.map((e) => e.number).toList(), [1, 2]);
-      expect(
-        parsed.details.seasons.first.episodes.map((e) => e.number).toList(),
-        [1, 2],
-      );
+        final parsed = parseSamehadakuDetailsHtml(
+          shSeriesDetailHtml,
+          slug: 'black-clover-2nd-season',
+          baseUrl: 'https://samehadaku.li',
+        );
+        expect(parsed.details.title.title, 'Black Clover 2nd Season');
+        expect(parsed.details.title.originalTitle, 'Black Clover Season 2');
+        expect(parsed.details.title.releaseYear, 2026);
+        expect(parsed.details.title.imdbRating, 8.72);
+        expect(parsed.details.title.genres, ['Anime', 'Action', 'Fantasy']);
+        expect(parsed.details.seasons.length, 1);
+        // Harus diurutkan ascending (1, lalu 2).
+        expect(parsed.episodeLinks.map((e) => e.number).toList(), [1, 2]);
+        expect(
+          parsed.details.seasons.first.episodes.map((e) => e.number).toList(),
+          [1, 2],
+        );
 
-      final pdReleases = parseSamehadakuEpisodeStreamsHtml(
-        shEpisodePixelHtml,
-        title: 'Black Clover 2nd Season',
-        seasonNumber: 1,
-        episodeNumber: 2,
-      );
-      expect(pdReleases.length, 3);
-      expect(pdReleases[0].quality, ReleaseQuality.p1080);
-      expect(
-        pdReleases[0].mirrors.first.resolverUrl,
-        'https://pixeldrain.com/api/file/pd1080id',
-      );
-      expect(pdReleases[0].mirrors.first.isDirect, isTrue);
+        final pdReleases = parseSamehadakuEpisodeStreamsHtml(
+          shEpisodePixelHtml,
+          title: 'Black Clover 2nd Season',
+          seasonNumber: 1,
+          episodeNumber: 2,
+        );
+        expect(pdReleases.length, 3);
+        expect(pdReleases[0].quality, ReleaseQuality.p1080);
+        expect(
+          pdReleases[0].mirrors.first.resolverUrl,
+          'https://pixeldrain.com/api/file/pd1080id',
+        );
+        expect(pdReleases[0].mirrors.first.isDirect, isTrue);
 
-      final blReleases = parseSamehadakuEpisodeStreamsHtml(
-        shEpisodeBloggerHtml,
-        title: 'Black Clover 2nd Season',
-        seasonNumber: 1,
-        episodeNumber: 1,
-      );
-      expect(blReleases.length, 1);
-      expect(blReleases.first.quality, ReleaseQuality.p720);
-      expect(
-        blReleases.first.mirrors.first.resolverUrl,
-        startsWith('samehadaku-blogger://'),
-      );
+        final blReleases = parseSamehadakuEpisodeStreamsHtml(
+          shEpisodeBloggerHtml,
+          title: 'Black Clover 2nd Season',
+          seasonNumber: 1,
+          episodeNumber: 1,
+        );
+        expect(blReleases.length, 1);
+        expect(blReleases.first.quality, ReleaseQuality.p720);
+        expect(
+          blReleases.first.mirrors.first.resolverUrl,
+          startsWith('samehadaku-blogger://'),
+        );
 
-      expect(
-        extractBloggerVideoUrl(bloggerPageHtml),
-        'https://rr3---sn-demo.googlevideo.com/videoplayback?expire=9999&itag=22&mime=video%2Fmp4',
-      );
-    });
+        expect(
+          extractBloggerVideoUrl(bloggerPageHtml),
+          'https://rr3---sn-demo.googlevideo.com/videoplayback?expire=9999&itag=22&mime=video%2Fmp4',
+        );
+      },
+    );
 
     test('SamehadakuClient search, streams, PixelDrain & Blogger resolve, dan domain dinamis', () async {
       var activeDomain = 'https://mirror1.samehadaku.example';
@@ -2327,10 +2520,7 @@ var VIDEO_CONFIG = [[&quot;https://rr3---sn-demo.googlevideo.com/videoplayback?e
         episode: 1,
       );
       final blResolved = await client.resolveRelease(ep1Releases.first);
-      expect(
-        blResolved.url,
-        contains('googlevideo.com/videoplayback'),
-      );
+      expect(blResolved.url, contains('googlevideo.com/videoplayback'));
     });
 
     test('RealCatalogService merutekan anime ke Samehadaku (tanpa duplikat HDPlay4u)', () async {
@@ -2340,7 +2530,9 @@ var VIDEO_CONFIG = [[&quot;https://rr3---sn-demo.googlevideo.com/videoplayback?e
       final mb = MovieBoxClient(
         dio: _mockDio((options) {
           if (options.uri.path.contains('visitor-login')) {
-            return {'data': {'token': _jwt(), 'uid': '123'}};
+            return {
+              'data': {'token': _jwt(), 'uid': '123'},
+            };
           }
           if (options.uri.path.contains('search/v2')) {
             return {
@@ -2402,7 +2594,9 @@ var VIDEO_CONFIG = [[&quot;https://rr3---sn-demo.googlevideo.com/videoplayback?e
       );
 
       final results = await service.searchTitles('black clover');
-      final bc = results.where((t) => t.title == 'Black Clover 2nd Season').toList();
+      final bc = results
+          .where((t) => t.title == 'Black Clover 2nd Season')
+          .toList();
       expect(bc.length, 1);
       expect(bc.first.provider, 'samehadaku');
       // Film luar non-anime (Inception) tetap memakai HDPlay4u.
@@ -2522,7 +2716,9 @@ const String _pfDedupHtml = '''
 </body></html>
 ''';
 
-Uint8List _buildTestZipEntries(List<(String fileName, List<int> content)> items) {
+Uint8List _buildTestZipEntries(
+  List<(String fileName, List<int> content)> items,
+) {
   final localHeaders = BytesBuilder();
   final centralDirectory = BytesBuilder();
   void writeU16(BytesBuilder b, int v) {
