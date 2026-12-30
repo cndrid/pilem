@@ -26,6 +26,10 @@ abstract final class PilemColors {
   static const Color success = Color(0xFF19C57D);
   static const Color warning = Color(0xFFF5C518);
 
+  /// Opasitas latar semua tombol (varian A): latar 20%, ikon/teks penuh
+  /// agar tetap terbaca di atas backdrop terang maupun gelap.
+  static const double buttonBackgroundOpacity = 0.20;
+
   /// Radius editorial: sm 8, md 14, lg 18.
   static const double radiusSm = 8;
   static const double radiusMd = 14;
@@ -152,14 +156,23 @@ final ThemeData pilemTheme = ThemeData(
       ),
       backgroundColor: WidgetStateProperty.resolveWith((states) {
         if (states.contains(WidgetState.disabled)) {
-          return PilemColors.surface;
+          return PilemColors.surface.withValues(
+            alpha: PilemColors.buttonBackgroundOpacity,
+          );
         }
         if (states.contains(WidgetState.hovered)) {
-          return PilemColors.accentHover;
+          return PilemColors.accentHover.withValues(
+            alpha: PilemColors.buttonBackgroundOpacity,
+          );
         }
-        return PilemColors.accent;
+        return PilemColors.accent.withValues(
+          alpha: PilemColors.buttonBackgroundOpacity,
+        );
       }),
-      foregroundColor: const WidgetStatePropertyAll(PilemColors.onAccent),
+      foregroundColor: const WidgetStatePropertyAll(PilemColors.text),
+      side: const WidgetStatePropertyAll(
+        BorderSide(color: PilemColors.accent),
+      ),
       shape: WidgetStatePropertyAll(
         RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(PilemColors.radiusMd),
@@ -178,9 +191,13 @@ final ThemeData pilemTheme = ThemeData(
       ),
       backgroundColor: WidgetStateProperty.resolveWith((states) {
         if (states.contains(WidgetState.hovered)) {
-          return PilemColors.surface;
+          return PilemColors.surface.withValues(
+            alpha: PilemColors.buttonBackgroundOpacity,
+          );
         }
-        return PilemColors.surfaceRaised;
+        return PilemColors.surfaceRaised.withValues(
+          alpha: PilemColors.buttonBackgroundOpacity,
+        );
       }),
       foregroundColor: const WidgetStatePropertyAll(PilemColors.text),
       side: const WidgetStatePropertyAll(BorderSide(color: PilemColors.border)),
