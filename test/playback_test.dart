@@ -347,7 +347,7 @@ class FakePlaybackService extends PlaybackService {
   mk.Player? get player => null;
 
   @override
-  Future<void> play({required PlaybackSource source}) async {
+  Future<void> play({required PlaybackSource source, bool startPaused = false}) async {
     playCalls++;
     state = state.copyWith(
       source: source,
