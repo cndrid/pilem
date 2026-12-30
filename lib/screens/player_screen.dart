@@ -20,11 +20,14 @@ import '../models/subtitle_style.dart';
 import '../services/playback_service.dart';
 import '../services/provider_helpers.dart';
 import '../services/subsource_client.dart';
+import '../services/watch_party.dart';
+import '../services/watch_party_resolver.dart';
 import '../utils/platform_info.dart';
 import '../widgets/pilem_glass.dart';
 import '../widgets/pilem_motion.dart';
 import '../widgets/poster_card.dart';
 import '../widgets/subtitle_settings_panel.dart';
+import '../widgets/watch_party_widgets.dart';
 
 /// Kecepatan putar yang ditawarkan (PRD §5.3).
 const List<double> _playbackRates = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
@@ -52,10 +55,7 @@ Offset clampPlayerZoomOffset({
   if (scale <= 1.0 || viewport.isEmpty) return Offset.zero;
   final maxDx = viewport.width * (scale - 1) / 2;
   final maxDy = viewport.height * (scale - 1) / 2;
-  return Offset(
-    offset.dx.clamp(-maxDx, maxDx),
-    offset.dy.clamp(-maxDy, maxDy),
-  );
+  return Offset(offset.dx.clamp(-maxDx, maxDx), offset.dy.clamp(-maxDy, maxDy));
 }
 
 /// Offset baru saat pinch supaya titik video di bawah titik fokus awal
@@ -107,8 +107,7 @@ bool shouldAutoEnterPip({
   required bool hasSource,
   required bool hasError,
   required bool isClosing,
-}) =>
-    isAndroid && isPlaying && hasSource && !hasError && !isClosing;
+}) => isAndroid && isPlaying && hasSource && !hasError && !isClosing;
 
 /// Mode aspek rasio layar pemutar.
 enum PlayerAspectMode {
@@ -182,10 +181,20 @@ class _PlayerHudState {
 /// State kosong/error tidak pernah layar blank: selalu ada pesan ramah +
 /// tombol "Coba lagi" / "Kembali".
 class PlayerScreen extends ConsumerStatefulWidget {
-  const PlayerScreen({super.key, required this.source, this.autoPlay = true});
+  const PlayerScreen({
+    super.key,
+    required this.source,
+    this.autoPlay = true,
+    this.watchParty,
+  });
 
   final PlaybackSource source;
   final bool autoPlay;
+
+  /// Sesi Nonton Bareng aktif (null = nonton sendiri, perilaku lama).
+  /// Host mengendalikan play/pause/seek; kontrol peserta untuk itu
+  /// dikunci, volume/kecerahan/subtitle/kualitas tetap bebas.
+  final WatchPartyController? watchParty;
 
   @override
   ConsumerState<PlayerScreen> createState() => _PlayerScreenState();
@@ -242,6 +251,25 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   bool _pickingLocalSub = false;
   bool _downloadSubtitleOpen = false;
 
+  // --- Nonton Bareng ---------------------------------------------------
+  StreamSubscription<WatchPartyCommand>? _wpCommandSub;
+  Timer? _wpDriftTimer;
+  Timer? _wpCountdownTimer;
+  Timer? _wpBubbleTimer;
+  bool _wpChatOpen = false;
+  int? _wpCountdownValue;
+  double? _wpDriftSec;
+  bool _wpRateAdjusted = false;
+  bool _wpResolvingMedia = false;
+  bool _wpDurationWarned = false;
+  String? _wpBubbleText;
+  String? _wpLastChatId;
+
+  WatchPartyController? get _wp => widget.watchParty;
+
+  /// Peserta bukan host: play/pause/seek/kecepatan dikunci ke host.
+  bool get _wpLocked => _wp != null && !_wp!.isHost;
+
   /// True sejak tombol tutup ditekan — supaya [PopScope] tidak memanggil
   /// `stop()` kedua kalinya saat route benar-benar ter-pop.
   bool _isClosing = false;
@@ -276,11 +304,19 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         _startPlayback();
       });
     }
+    _initWatchParty();
     _scheduleHideControls();
   }
 
   @override
   void dispose() {
+    _wpCommandSub?.cancel();
+    _wpDriftTimer?.cancel();
+    _wpCountdownTimer?.cancel();
+    _wpBubbleTimer?.cancel();
+    _wp?.removeListener(_onWatchPartyChanged);
+    _wp?.setHeartbeatProvider(null);
+    if (_wpChatOpen) _wp?.setChatPanelOpen(false);
     _hideTimer?.cancel();
     _hudTimer?.cancel();
     _zoomIndicatorTimer?.cancel();
@@ -360,8 +396,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     if (!mounted) return;
     final service = ref.read(playbackServiceProvider.notifier);
     final current = ref.read(playbackServiceProvider);
-    if (current.source != null &&
-        current.source!.url == widget.source.url) {
+    if (current.source != null && current.source!.url == widget.source.url) {
       // Sudah memutar sumber ini — lanjutkan bila sedang jeda.
       if (!current.isPlaying) {
         await service.resume();
@@ -567,9 +602,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       return;
     }
     if (_gestureIsPinch) {
-      final newScale = clampPlayerZoomScale(
-        _gestureStartScale * details.scale,
-      );
+      final newScale = clampPlayerZoomScale(_gestureStartScale * details.scale);
       final newOffset = playerZoomOffsetForFocal(
         startOffset: _gestureStartOffset,
         startScale: _gestureStartScale,
@@ -589,8 +622,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     if (_zoomScale > 1.01) {
       // Pan satu jari saat zoom.
       final raw =
-          _gestureStartOffset +
-          (details.localFocalPoint - _gestureStartFocal);
+          _gestureStartOffset + (details.localFocalPoint - _gestureStartFocal);
       setState(() {
         _zoomOffset = clampPlayerZoomOffset(
           offset: raw,
@@ -609,8 +641,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       if (move.dy.abs() < 10 || move.dy.abs() < move.dx.abs()) return;
       _swipeActivated = true;
     }
-    _swipeAccumulatedDy =
-        details.localFocalPoint.dy - _gestureStartFocal.dy;
+    _swipeAccumulatedDy = details.localFocalPoint.dy - _gestureStartFocal.dy;
     final span = (viewport.height * 0.65).clamp(160.0, 360.0);
     final delta = -_swipeAccumulatedDy / span;
     if (kind == _SwipeKind.brightness) {
@@ -699,9 +730,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       // Ketukan pertama tadi sempat men-toggle kontrol; kembalikan supaya
       // double-tap reset tidak ikut mengubah tampil/sembunyi kontrol.
       if (_controlsVisible != _controlsVisibleBeforeLastTap) {
-        setState(
-          () => _controlsVisible = _controlsVisibleBeforeLastTap,
-        );
+        setState(() => _controlsVisible = _controlsVisibleBeforeLastTap);
         if (_controlsVisible) _scheduleHideControls();
       }
       return;
@@ -715,8 +744,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   // --- Picture-in-Picture (Android) --------------------------------------
   // Windows/desktop: tidak ada PiP, tombolnya tidak ditampilkan.
   (int, int) _pipAspect() {
-    final playerState =
-        ref.read(playbackServiceProvider.notifier).player?.state;
+    final playerState = ref
+        .read(playbackServiceProvider.notifier)
+        .player
+        ?.state;
     final fromVideo = clampedPipAspect(playerState?.width, playerState?.height);
     if (playerState?.width != null && playerState?.height != null) {
       return fromVideo;
@@ -1150,9 +1181,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                       Align(
                         alignment: Alignment.centerLeft,
                         child: OutlinedButton.icon(
-                          onPressed:
-                              _pickingLocalSub ? null : pickWithWindowsDialog,
-                          icon: const Icon(Icons.folder_open_outlined, size: 18),
+                          onPressed: _pickingLocalSub
+                              ? null
+                              : pickWithWindowsDialog,
+                          icon: const Icon(
+                            Icons.folder_open_outlined,
+                            size: 18,
+                          ),
                           label: Text(
                             _pickingLocalSub
                                 ? 'Membuka pemilih file...'
@@ -1185,18 +1220,358 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     }
   }
 
+  // --- Nonton Bareng: sinkronisasi -------------------------------------
+  // Host mengirim perintah; peserta menerapkannya + koreksi drift.
+  // Event pemutar peserta tidak pernah diteruskan balik (anti-loop):
+  // hanya host yang mengirim, dan perintah membawa seq anti-duplikat.
+
+  void _initWatchParty() {
+    final wp = _wp;
+    if (wp == null) return;
+    _wpLastChatId = wp.lastIncomingMessage?.id;
+    wp.addListener(_onWatchPartyChanged);
+    _wpCommandSub = wp.commands.listen(_applyWatchPartyCommand);
+    wp.setHeartbeatProvider(() {
+      final playback = ref.read(playbackServiceProvider);
+      return (
+        positionSec: playback.position.inMilliseconds / 1000.0,
+        playing: playback.isPlaying,
+        buffering: playback.isBuffering || playback.isLoading,
+      );
+    });
+    _wpDriftTimer = Timer.periodic(
+      const Duration(seconds: 2),
+      (_) => _correctWatchPartyDrift(),
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _syncToRoomAnchor(initial: true);
+    });
+  }
+
+  void _onWatchPartyChanged() {
+    final wp = _wp;
+    if (wp == null || !mounted) return;
+    final incoming = wp.lastIncomingMessage;
+    if (incoming != null && incoming.id != _wpLastChatId && !_wpChatOpen) {
+      _wpLastChatId = incoming.id;
+      _wpBubbleTimer?.cancel();
+      setState(() => _wpBubbleText = '${incoming.nickname}: ${incoming.text}');
+      _wpBubbleTimer = Timer(const Duration(seconds: 4), () {
+        if (mounted) setState(() => _wpBubbleText = null);
+      });
+    }
+    setState(() {});
+  }
+
+  void _setWatchPartyChatOpen(bool open) {
+    setState(() {
+      _wpChatOpen = open;
+      if (open) _wpBubbleText = null;
+    });
+    // Membuka panel mengosongkan lencana belum dibaca.
+    _wp?.setChatPanelOpen(open);
+    if (open) {
+      _hideTimer?.cancel();
+    } else {
+      _scheduleHideControls();
+    }
+  }
+
+  /// Samakan pemutar dengan jangkar ruangan saat ini (masuk pemutar,
+  /// gabung terlambat, atau pulih dari buffering).
+  void _syncToRoomAnchor({bool initial = false}) {
+    final wp = _wp;
+    if (wp == null || !wp.started) return;
+    final service = ref.read(playbackServiceProvider.notifier);
+    final playback = ref.read(playbackServiceProvider);
+    final countdownMs = wp.countdownRemainingMs();
+    if (countdownMs != null) {
+      unawaited(service.pause());
+      unawaited(
+        service.seek(
+          Duration(milliseconds: (wp.anchor.positionSec * 1000).round()),
+        ),
+      );
+      _scheduleWatchPartyCountdown(countdownMs);
+      return;
+    }
+    final expected = wp.expectedPositionSec();
+    final actual = playback.position.inMilliseconds / 1000.0;
+    if ((expected - actual).abs() > 1.0) {
+      unawaited(
+        service.seek(Duration(milliseconds: (expected * 1000).round())),
+      );
+    }
+    if (wp.anchor.playing) {
+      unawaited(service.resume());
+    } else if (initial || playback.isPlaying) {
+      unawaited(service.pause());
+    }
+  }
+
+  void _scheduleWatchPartyCountdown(int remainingMs) {
+    _wpCountdownTimer?.cancel();
+    final deadline = DateTime.now().add(Duration(milliseconds: remainingMs));
+    void tick() {
+      if (!mounted) return;
+      final left = deadline.difference(DateTime.now()).inMilliseconds;
+      if (left <= 0) {
+        _wpCountdownTimer?.cancel();
+        setState(() => _wpCountdownValue = null);
+        final wp = _wp;
+        if (wp != null && wp.anchor.playing) {
+          unawaited(ref.read(playbackServiceProvider.notifier).resume());
+        }
+        return;
+      }
+      final value = (left / 1000).ceil();
+      if (value != _wpCountdownValue) {
+        setState(() => _wpCountdownValue = value);
+      }
+    }
+
+    tick();
+    _wpCountdownTimer = Timer.periodic(
+      const Duration(milliseconds: 100),
+      (_) => tick(),
+    );
+  }
+
+  void _applyWatchPartyCommand(WatchPartyCommand command) {
+    final wp = _wp;
+    if (wp == null || !mounted) return;
+    final service = ref.read(playbackServiceProvider.notifier);
+    final playback = ref.read(playbackServiceProvider);
+    final actual = playback.position.inMilliseconds / 1000.0;
+    switch (command.type) {
+      case WatchPartyCommandType.play:
+        if ((command.positionSec - actual).abs() > 0.75) {
+          unawaited(
+            service.seek(
+              Duration(milliseconds: (command.positionSec * 1000).round()),
+            ),
+          );
+        }
+        if ((playback.rate - command.rate).abs() > 0.01) {
+          unawaited(service.setRate(command.rate));
+        }
+        _wpRateAdjusted = false;
+        unawaited(service.resume());
+      case WatchPartyCommandType.pause:
+        unawaited(service.pause());
+        if ((command.positionSec - actual).abs() > 0.75) {
+          unawaited(
+            service.seek(
+              Duration(milliseconds: (command.positionSec * 1000).round()),
+            ),
+          );
+        }
+        if ((playback.rate - command.rate).abs() > 0.01) {
+          unawaited(service.setRate(command.rate));
+        }
+      case WatchPartyCommandType.seek:
+        unawaited(
+          service.seek(
+            Duration(milliseconds: (command.positionSec * 1000).round()),
+          ),
+        );
+        if (command.playing) {
+          unawaited(service.resume());
+        } else {
+          unawaited(service.pause());
+        }
+      case WatchPartyCommandType.countdown:
+        unawaited(service.pause());
+        unawaited(
+          service.seek(
+            Duration(milliseconds: (command.positionSec * 1000).round()),
+          ),
+        );
+        final remaining = wp.countdownRemainingMs();
+        if (remaining != null) {
+          _scheduleWatchPartyCountdown(remaining);
+        } else {
+          unawaited(service.resume());
+        }
+      case WatchPartyCommandType.changeMedia:
+        // Host sudah memutar media baru; peserta resolve sendiri.
+        if (!wp.isHost && command.media != null) {
+          unawaited(_resolveWatchPartyMedia(command.media!));
+        }
+    }
+  }
+
+  Future<void> _resolveWatchPartyMedia(WatchPartyMedia media) async {
+    final wp = _wp;
+    if (wp == null || _wpResolvingMedia) return;
+    _wpResolvingMedia = true;
+    _showHud(
+      Icons.groups_rounded,
+      'Host mengganti ke ${media.label}, menyiapkan…',
+      autoHideAfter: const Duration(seconds: 3),
+    );
+    try {
+      final source = await resolveWatchPartySource(
+        ref.read(catalogServiceProvider),
+        media,
+      );
+      if (!mounted || source == null) {
+        if (mounted) {
+          _showHud(
+            Icons.error_outline_rounded,
+            'Film belum bisa dimuat di perangkat ini',
+            autoHideAfter: const Duration(seconds: 4),
+          );
+        }
+        return;
+      }
+      final expected = wp.expectedPositionSec();
+      final atRoom = PlaybackSource(
+        url: source.url,
+        headers: source.headers,
+        subtitles: source.subtitles,
+        selectedSubtitle: source.selectedSubtitle,
+        maxHeight: source.maxHeight,
+        isDash: source.isDash,
+        title: source.title,
+        seasonNumber: source.seasonNumber,
+        episodeNumber: source.episodeNumber,
+        resumePosition: expected > 1
+            ? Duration(milliseconds: (expected * 1000).round())
+            : Duration.zero,
+        availableReleases: source.availableReleases,
+        activeRelease: source.activeRelease,
+      );
+      await ref
+          .read(playbackServiceProvider.notifier)
+          .play(source: atRoom, startPaused: !wp.anchor.playing);
+      _wpDurationWarned = false;
+    } catch (_) {
+      if (mounted) {
+        _showHud(
+          Icons.error_outline_rounded,
+          'Film belum bisa dimuat di perangkat ini',
+          autoHideAfter: const Duration(seconds: 4),
+        );
+      }
+    } finally {
+      _wpResolvingMedia = false;
+    }
+  }
+
+  /// Koreksi drift berkala peserta (film tidak pernah menunggu siapa
+  /// pun): selisih kecil diabaikan, sedang lewat kecepatan, besar seek.
+  void _correctWatchPartyDrift() {
+    final wp = _wp;
+    if (wp == null || wp.isHost || !wp.started || !mounted) return;
+    if (wp.countdownRemainingMs() != null) return;
+    final playback = ref.read(playbackServiceProvider);
+    if (!playback.hasSource ||
+        playback.isLoading ||
+        playback.hasError ||
+        playback.isBuffering) {
+      return;
+    }
+    final service = ref.read(playbackServiceProvider.notifier);
+    final expected = wp.expectedPositionSec();
+    final actual = playback.position.inMilliseconds / 1000.0;
+    final drift = expected - actual;
+    if (_wpDriftSec == null || (drift - _wpDriftSec!).abs() > 0.05) {
+      setState(() => _wpDriftSec = drift);
+    }
+    if (!wp.anchor.playing) {
+      if (playback.isPlaying) unawaited(service.pause());
+      return;
+    }
+    if (!playback.isPlaying) {
+      // Tertinggal karena jeda lokal/buffering: lompat ke ruangan.
+      if (drift.abs() > 1.0) {
+        unawaited(
+          service.seek(Duration(milliseconds: (expected * 1000).round())),
+        );
+      }
+      unawaited(service.resume());
+      return;
+    }
+    final decision = decideDrift(
+      expectedSec: expected,
+      actualSec: actual,
+      hostRate: wp.anchor.rate,
+    );
+    switch (decision.action) {
+      case DriftAction.seek:
+        unawaited(
+          service.seek(Duration(milliseconds: (expected * 1000).round())),
+        );
+        if (_wpRateAdjusted) {
+          _wpRateAdjusted = false;
+          unawaited(service.setRate(wp.anchor.rate));
+        }
+      case DriftAction.rateAdjust:
+        _wpRateAdjusted = true;
+        if ((playback.rate - decision.suggestedRate).abs() > 0.01) {
+          unawaited(service.setRate(decision.suggestedRate));
+        }
+      case DriftAction.none:
+        if (_wpRateAdjusted) {
+          _wpRateAdjusted = false;
+          unawaited(service.setRate(wp.anchor.rate));
+        }
+    }
+  }
+
+  String get _watchPartySyncLabel {
+    final wp = _wp!;
+    final playback = ref.read(playbackServiceProvider);
+    if (wp.reconnecting) return 'Menyambung lagi ke ruangan…';
+    if (playback.isBuffering) return 'Buffering · mengejar ketertinggalan';
+    if (!wp.started) return 'Menunggu host memulai…';
+    if (wp.countdownRemainingMs() != null) return 'Bersiap…';
+    if (!wp.anchor.playing) {
+      return wp.isHost ? 'Dijeda · kamu host' : 'Dijeda host';
+    }
+    if (wp.isHost) return 'Sinkron · kamu host';
+    final drift = _wpDriftSec?.abs();
+    if (drift == null) return 'Sinkron';
+    final label = drift.toStringAsFixed(1).replaceAll('.', ',');
+    return drift < 1.0
+        ? 'Sinkron · selisih $label dtk'
+        : 'Mengejar · selisih $label dtk';
+  }
+
   void _togglePlayPause() {
+    if (_wpLocked) {
+      _showHud(
+        Icons.lock_outline_rounded,
+        'Hanya host yang bisa play/pause',
+        autoHideAfter: const Duration(milliseconds: 1600),
+      );
+      _showControls();
+      return;
+    }
     final playback = ref.read(playbackServiceProvider);
     final service = ref.read(playbackServiceProvider.notifier);
+    final positionSec = playback.position.inMilliseconds / 1000.0;
     if (playback.isPlaying) {
       unawaited(service.pause());
+      _wp?.sendPause(positionSec: positionSec, rate: playback.rate);
     } else {
       unawaited(service.resume());
+      _wp?.sendPlay(positionSec: positionSec, rate: playback.rate);
     }
     _showControls();
   }
 
   void _seekRelative(int deltaSeconds) {
+    if (_wpLocked) {
+      _showHud(
+        Icons.lock_outline_rounded,
+        'Hanya host yang bisa geser waktu',
+        autoHideAfter: const Duration(milliseconds: 1600),
+      );
+      _showControls();
+      return;
+    }
     final playback = ref.read(playbackServiceProvider);
     final service = ref.read(playbackServiceProvider.notifier);
     final target = playback.position + Duration(seconds: deltaSeconds);
@@ -1206,6 +1581,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
               ? playback.duration
               : target);
     unawaited(service.seek(clamped));
+    _wp?.sendSeek(
+      positionSec: clamped.inMilliseconds / 1000.0,
+      playing: playback.isPlaying,
+    );
     _showControls();
   }
 
@@ -1349,6 +1728,67 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       } else if (next.isPlaying && _nextEpisodeTimer != null) {
         _cancelNextEpisodeCountdown();
       }
+      // Nonton Bareng: pulih dari buffering -> lompat ke posisi ruangan
+      // (film tidak pernah menunggu peserta yang buffering).
+      final wp = _wp;
+      if (wp != null && !wp.isHost && wp.started) {
+        if (previous?.isBuffering == true &&
+            !next.isBuffering &&
+            !next.isLoading &&
+            wp.anchor.playing) {
+          final expected = wp.expectedPositionSec();
+          final actual = next.position.inMilliseconds / 1000.0;
+          if ((expected - actual).abs() > 1.0) {
+            unawaited(
+              service.seek(Duration(milliseconds: (expected * 1000).round())),
+            );
+            _showHud(
+              Icons.sync_rounded,
+              'Mengejar posisi ruangan',
+              autoHideAfter: const Duration(milliseconds: 1600),
+            );
+          }
+          if (!next.isPlaying) unawaited(service.resume());
+        }
+        // Peringatan beda durasi antar provider (sinkron bisa kurang pas).
+        final hostDuration = wp.media?.durationSec;
+        if (!_wpDurationWarned &&
+            hostDuration != null &&
+            hostDuration > 0 &&
+            next.duration.inSeconds > 0 &&
+            (next.duration.inSeconds - hostDuration).abs() > 15) {
+          _wpDurationWarned = true;
+          _showHud(
+            Icons.info_outline_rounded,
+            'Durasi sumbermu beda dari host, sinkronisasi mungkin kurang pas',
+            autoHideAfter: const Duration(seconds: 4),
+          );
+        }
+      }
+      // Host ganti episode -> peserta ikut pindah.
+      if (wp != null &&
+          wp.isHost &&
+          previous != null &&
+          prevKey != nextKey &&
+          next.source != null) {
+        final src = next.source!;
+        wp.sendChangeMedia(
+          WatchPartyMedia(
+            title: src.title.title,
+            year: src.title.releaseYear,
+            kind: src.title.mediaType == MediaType.series ? 'series' : 'movie',
+            season: src.seasonNumber,
+            episode: src.episodeNumber,
+            posterUrl: src.title.posterUrl,
+            providerHint: src.activeRelease?.provider ?? src.title.provider,
+            subjectId: src.title.subjectId,
+            durationSec: next.duration.inSeconds > 0
+                ? next.duration.inSeconds
+                : src.title.durationSeconds,
+          ),
+        );
+        wp.sendPlay(positionSec: 0, rate: next.rate);
+      }
     });
 
     return CallbackShortcuts(
@@ -1360,8 +1800,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       child: Scaffold(
         backgroundColor: Colors.black,
         body: PopScope(
-          canPop: !_downloadSubtitleOpen && !_settingsMenuOpen,
+          canPop: !_downloadSubtitleOpen && !_settingsMenuOpen && !_wpChatOpen,
           onPopInvokedWithResult: (didPop, _) {
+            if (!didPop && _wpChatOpen) {
+              _setWatchPartyChatOpen(false);
+              return;
+            }
             if (!didPop && _settingsMenuOpen) {
               _closeSettingsMenu();
               return;
@@ -1383,9 +1827,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           // Kursor panah ikut hilang bersama kontrol saat menonton;
           // gerakan mouse (hover) memunculkan keduanya lagi.
           cursor:
-              (_controlsVisible ||
-                  _settingsMenuOpen ||
-                  _downloadSubtitleOpen)
+                (_controlsVisible || _settingsMenuOpen || _downloadSubtitleOpen)
               ? SystemMouseCursors.basic
               : SystemMouseCursors.none,
           onHover: (_) => _showControls(),
@@ -1441,7 +1883,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                             vertical: 8,
                           ),
                           decoration: BoxDecoration(
-                            color: PilemColors.surface.withValues(alpha: 0.92),
+                              color: PilemColors.surface.withValues(
+                                alpha: 0.92,
+                              ),
                             borderRadius: BorderRadius.circular(999),
                             border: Border.all(color: PilemColors.accent),
                           ),
@@ -1518,7 +1962,26 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                         });
                       },
                       onSelectRate: (rate) {
+                          if (_wpLocked) {
+                            _closeSettingsMenu();
+                            _showHud(
+                              Icons.lock_outline_rounded,
+                              'Kecepatan putar diatur host',
+                              autoHideAfter: const Duration(milliseconds: 1600),
+                            );
+                            return;
+                          }
                         unawaited(service.setRate(rate));
+                          final wp = _wp;
+                          if (wp != null && wp.isHost) {
+                            final pos =
+                                playback.position.inMilliseconds / 1000.0;
+                            if (playback.isPlaying) {
+                              wp.sendPlay(positionSec: pos, rate: rate);
+                            } else {
+                              wp.sendPause(positionSec: pos, rate: rate);
+                            }
+                          }
                         _closeSettingsMenu();
                       },
                       onSelectQuality: (opt) {
@@ -1531,7 +1994,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                       },
                       onOpenAudioDefault: () {
                         _closeSettingsMenu();
-                        unawaited(_openAudioLanguagePreferenceDialog(service));
+                          unawaited(
+                            _openAudioLanguagePreferenceDialog(service),
+                          );
                       },
                       onSelectSubtitle: (track) {
                         unawaited(service.selectSubtitle(track));
@@ -1576,7 +2041,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                             color: Colors.black.withValues(alpha: 0.72),
                             borderRadius: BorderRadius.circular(999),
                             border: Border.all(
-                              color: PilemColors.accent.withValues(alpha: 0.7),
+                                color: PilemColors.accent.withValues(
+                                  alpha: 0.7,
+                                ),
                             ),
                           ),
                           child: Row(
@@ -1672,6 +2139,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                   !playback.hasError)
                 Center(child: _buildEmptyPanel()),
               if (!_isInPip &&
+                    !_wpLocked &&
                   _shouldShowNextEpisodeCard(playback, currentEpKey))
                 Positioned(
                   right: 16,
@@ -1689,12 +2157,183 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                     ),
                   ),
                 ),
+
+                // --- Overlay Nonton Bareng ---
+                if (_wp != null && !_isInPip) ...[
+                  Positioned.fill(
+                    child: WatchPartyReactionOverlay(controller: _wp!),
+                  ),
+                  Positioned(
+                    top: 70,
+                    left: 0,
+                    right: 0,
+                    child: Center(
+                      child: WatchPartyNoticePill(controller: _wp!),
+                    ),
+                  ),
+                  if (_controlsVisible && !_touchLocked)
+                    Positioned(
+                      top: 72,
+                      right: 16,
+                      child: SafeArea(
+                        bottom: false,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            WatchPartySyncChip(
+                              label: _watchPartySyncLabel,
+                              warning:
+                                  playback.isBuffering ||
+                                  _wp!.reconnecting ||
+                                  (_wpDriftSec?.abs() ?? 0) >= 1.0,
+                            ),
+                            const SizedBox(height: 8),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                for (final participant in _wp!.participants)
+                                  Padding(
+                                    padding: const EdgeInsets.only(left: 5),
+                                    child: Tooltip(
+                                      message: participant.isHost
+                                          ? '${participant.nickname} · Host'
+                                          : participant.nickname,
+                                      child: WatchPartyAvatar(
+                                        nickname: participant.nickname,
+                                        size: 30,
+                                        buffering: participant.buffering,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 5),
+                            Text(
+                              'Ruangan ${formatRoomCode(_wp!.code ?? '')} · '
+                              '${_wp!.participants.length} orang',
+                              style: const TextStyle(
+                                color: PilemColors.textMuted,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                                shadows: [
+                                  Shadow(color: Colors.black, blurRadius: 8),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  if (_wpCountdownValue != null)
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: Center(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                '$_wpCountdownValue',
+                                key: const ValueKey('watch-party-countdown'),
+                                style: const TextStyle(
+                                  color: PilemColors.text,
+                                  fontSize: 96,
+                                  fontWeight: FontWeight.w900,
+                                  shadows: [
+                                    Shadow(
+                                      color: Colors.black87,
+                                      blurRadius: 28,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const Text(
+                                'Bersiap… film mulai barengan',
+                                style: TextStyle(
+                                  color: PilemColors.text,
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w700,
+                                  shadows: [
+                                    Shadow(
+                                      color: Colors.black87,
+                                      blurRadius: 14,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (!_wpChatOpen && _wpBubbleText != null)
+                    Positioned(
+                      left: 16,
+                      bottom: compact ? 96 : 110,
+                      child: IgnorePointer(
+                        child: Container(
+                          constraints: const BoxConstraints(maxWidth: 300),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 13,
+                            vertical: 9,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.72),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: PilemColors.border),
+                          ),
+                          child: Text(
+                            _wpBubbleText!,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: PilemColors.text,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  // Tombol chat melayang saat kontrol sembunyi supaya
+                  // lencana belum dibaca tetap terlihat.
+                  if (!_controlsVisible && !_wpChatOpen && !_touchLocked)
+                    Positioned(
+                      right: 16,
+                      bottom: 18,
+                      child: SafeArea(
+                        top: false,
+                        child: WatchPartyChatButton(
+                          controller: _wp!,
+                          compact: compact,
+                          onTap: () => _setWatchPartyChatOpen(true),
+                        ),
+                      ),
+                    ),
+                  // Panel chat geser dari kanan; film tetap jalan.
+                  AnimatedPositioned(
+                    duration: const Duration(milliseconds: 260),
+                    curve: Curves.easeOutCubic,
+                    top: 0,
+                    bottom: 0,
+                    right: _wpChatOpen
+                        ? 0
+                        : -(MediaQuery.sizeOf(context).width < 760 ? 320.0 : 380.0),
+                    width: MediaQuery.sizeOf(context).width < 760 ? 300 : 360,
+                    child: _wpChatOpen
+                        ? WatchPartyChatPanel(
+                            controller: _wp!,
+                            onClose: () => _setWatchPartyChatOpen(false),
+                          )
+                        : const SizedBox.shrink(),
+                  ),
+                ],
               if (_downloadSubtitleOpen && !_isInPip)
                 _DownloadSubtitlePanel(
                   initialQuery: subtitleSearchQuery(source.title.title),
                   releaseYear: source.title.releaseYear,
                   seasonNumber:
-                      (source.seasonNumber != null && source.seasonNumber! > 1)
+                        (source.seasonNumber != null &&
+                            source.seasonNumber! > 1)
                           ? source.seasonNumber
                           : (extractSeasonFromTitle(source.title.title) ??
                               source.seasonNumber),
@@ -1910,10 +2549,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             IconButton(
               tooltip: 'Kunci sentuh',
               onPressed: _toggleTouchLock,
-              icon: const Icon(
-                Icons.lock_outline,
-                color: PilemColors.text,
-              ),
+              icon: const Icon(Icons.lock_outline, color: PilemColors.text),
             ),
           ],
         ),
@@ -1922,6 +2558,39 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   }
 
   Widget _buildCenterControls(PlaybackState playback, {required bool compact}) {
+    if (_wpLocked) {
+      // Peserta: play/pause/seek dikunci ke host; volume, kecerahan,
+      // subtitle, dan kualitas tetap bisa diatur sendiri.
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: 0.62),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: PilemColors.border),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(
+              Icons.lock_outline_rounded,
+              size: 17,
+              color: PilemColors.accent,
+            ),
+            const SizedBox(width: 8),
+            Text(
+              _wp!.started
+                  ? 'Kendali di host · ${_wp!.hostNickname}'
+                  : 'Menunggu host memulai…',
+              style: const TextStyle(
+                color: PilemColors.text,
+                fontSize: 13.5,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
     final sideSize = compact ? 46.0 : 54.0;
     final mainSize = compact ? 60.0 : 70.0;
     return Row(
@@ -2049,11 +2718,22 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                     max: max,
                     activeColor: PilemColors.accent,
                     inactiveColor: Colors.white.withValues(alpha: 0.28),
-                    onChanged: (next) {
+                    // Peserta bukan host tidak bisa geser waktu.
+                    onChanged: _wpLocked
+                        ? null
+                        : (next) {
                       unawaited(
                         service.seek(Duration(seconds: next.round())),
                       );
                     },
+                    onChangeEnd: _wpLocked
+                        ? null
+                        : (next) {
+                            _wp?.sendSeek(
+                              positionSec: next,
+                              playing: playback.isPlaying,
+                            );
+                          },
                   ),
                 ),
                 Text(
@@ -2068,7 +2748,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             ),
             Row(
               children: [
-                // 1. Berikutnya
+                // 1. Berikutnya (disembunyikan untuk peserta bukan host)
+                if (!_wpLocked)
                 InkWell(
                   key: const ValueKey('player-next-episode-btn'),
                   borderRadius: BorderRadius.circular(8),
@@ -2217,6 +2898,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                     ),
                   ),
                 ],
+                if (_wp != null) ...[
+                  const SizedBox(width: 8),
+                  WatchPartyChatButton(
+                    controller: _wp!,
+                    compact: compact,
+                    onTap: () => _setWatchPartyChatOpen(!_wpChatOpen),
+                  ),
+                ],
                 const Spacer(),
                 // 5. Tutup di kanan bawah
                 TextButton(
@@ -2255,11 +2944,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Icon(
-            Icons.error_outline,
-            size: 48,
-            color: PilemColors.danger,
-          ),
+          const Icon(Icons.error_outline, size: 48, color: PilemColors.danger),
           const SizedBox(height: 16),
           const Text(
             'Video gagal diputar',
@@ -2286,10 +2971,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                 child: const Text('Coba lagi'),
               ),
               const SizedBox(width: 12),
-              OutlinedButton(
-                onPressed: _close,
-                child: const Text('Kembali'),
-              ),
+              OutlinedButton(onPressed: _close, child: const Text('Kembali')),
             ],
           ),
         ],
@@ -2340,10 +3022,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                 child: const Text('Mulai memutar'),
               ),
               const SizedBox(width: 12),
-              OutlinedButton(
-                onPressed: _close,
-                child: const Text('Kembali'),
-              ),
+              OutlinedButton(onPressed: _close, child: const Text('Kembali')),
             ],
           ),
         ],
@@ -2882,11 +3561,7 @@ class _AspectRatioMenu extends StatelessWidget {
             child: Row(
               children: [
                 if (active)
-                  const Icon(
-                    Icons.check,
-                    size: 18,
-                    color: PilemColors.accent,
-                  )
+                  const Icon(Icons.check, size: 18, color: PilemColors.accent)
                 else
                   const SizedBox(width: 18),
                 const SizedBox(width: 8),
@@ -2906,11 +3581,7 @@ class _AspectRatioMenu extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(
-              Icons.aspect_ratio,
-              size: 16,
-              color: PilemColors.accent,
-            ),
+            const Icon(Icons.aspect_ratio, size: 16, color: PilemColors.accent),
             const SizedBox(width: 6),
             Text(
               mode.shortLabel,
@@ -3045,9 +3716,7 @@ class _DownloadSubtitlePanelState
   @override
   Widget build(BuildContext context) {
     final screenW = MediaQuery.sizeOf(context).width;
-    final panelWidth = widget.compact
-        ? math.min(screenW * 0.85, 380.0)
-        : 420.0;
+    final panelWidth = widget.compact ? math.min(screenW * 0.85, 380.0) : 420.0;
 
     return Positioned.fill(
       child: Row(
@@ -3107,7 +3776,9 @@ class _DownloadSubtitlePanelState
                                 PilemColors.radiusSm,
                               ),
                               border: Border.all(
-                                color: PilemColors.accent.withValues(alpha: 0.45),
+                                color: PilemColors.accent.withValues(
+                                  alpha: 0.45,
+                                ),
                               ),
                             ),
                             child: Text(
@@ -3302,7 +3973,9 @@ class _DownloadSubtitlePanelState
         final isDownloading = _downloadingUrl == track.url;
         final isApplied = widget.activeSubtitleUrl == track.url;
         return InkWell(
-          onTap: isDownloading ? null : () => unawaited(_handleDownloadTap(track)),
+          onTap: isDownloading
+              ? null
+              : () => unawaited(_handleDownloadTap(track)),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
             child: Row(
@@ -3389,10 +4062,7 @@ class _NextEpisodeOverlayCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(PilemColors.radiusLg),
         border: Border.all(color: PilemColors.border),
         boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.5),
-            blurRadius: 18,
-          ),
+          BoxShadow(color: Colors.black.withValues(alpha: 0.5), blurRadius: 18),
         ],
       ),
       child: Column(
@@ -3473,10 +4143,7 @@ class _NextEpisodeOverlayCard extends StatelessWidget {
 
 /// Latar backdrop/poster diburamkan penuh layar untuk Layar Muat & Error Pemutar.
 class _PlayerBlurredBackdropBase extends StatelessWidget {
-  const _PlayerBlurredBackdropBase({
-    required this.source,
-    required this.child,
-  });
+  const _PlayerBlurredBackdropBase({required this.source, required this.child});
 
   final PlaybackSource source;
   final Widget child;

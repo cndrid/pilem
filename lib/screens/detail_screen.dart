@@ -12,9 +12,11 @@ import '../design/pilem_theme.dart';
 import '../models/catalog.dart';
 import '../navigation.dart';
 import '../services/provider_helpers.dart';
+import '../services/watch_party.dart';
 import '../utils/platform_info.dart';
 import '../widgets/pilem_glass.dart';
 import '../widgets/poster_card.dart';
+import 'watch_party_screen.dart';
 
 /// Detail Judul Pilem (`design.md`):
 /// - Backdrop penuh memudar ke `#0A0F0D` + tombol Kembali & Bagikan melayang.
@@ -95,13 +97,13 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
         _selectedEpisode?.number == resumeEpisode;
     return matches ? widget.resumePosition : Duration.zero;
   }
+
   bool get _isSeries => _title.mediaType == MediaType.series;
 
   @override
   void initState() {
     super.initState();
-    _activeTab =
-        widget.title.mediaType == MediaType.series
+    _activeTab = widget.title.mediaType == MediaType.series
             ? _DetailTab.episode
             : _DetailTab.detail;
     _loadFavorite();
@@ -407,8 +409,35 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
 
     setState(() => _busy = true);
     try {
-      final subtitles = await _fetchDefaultSubtitles(target);
+      final source = await _buildPlaybackSource(
+        target,
+        resumePosition: _effectiveResumePosition,
+      );
+      if (!mounted || source == null) return;
+      widget.onPlay(source);
+    } on ProviderException catch (e) {
       if (!mounted) return;
+      ref
+          .read(toastProvider.notifier)
+          .showError('Gagal memutar', e.userMessage);
+    } catch (_) {
+      if (!mounted) return;
+      ref
+          .read(toastProvider.notifier)
+          .showError('Gagal memutar', 'Sumber sedang sibuk, coba lagi.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// Bangun sumber putar final dari satu rilis (subtitle bawaan +
+  /// resolve stream). Dipakai tombol Putar dan Nonton Bareng.
+  Future<PlaybackSource?> _buildPlaybackSource(
+    Release target, {
+    required Duration resumePosition,
+  }) async {
+    final subtitles = await _fetchDefaultSubtitles(target);
+    if (!mounted) return null;
       final preferredSub = subtitles.isNotEmpty ? subtitles.first : null;
       final resolved = await ref
           .read(catalogServiceProvider)
@@ -417,9 +446,8 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
             quality: target.quality,
             subtitle: preferredSub,
           );
-      if (!mounted) return;
-      widget.onPlay(
-        PlaybackSource(
+    if (!mounted) return null;
+    return PlaybackSource(
           url: resolved.url,
           headers: resolved.headers,
           subtitles: subtitles.isNotEmpty ? subtitles : resolved.subtitles,
@@ -432,22 +460,72 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
           episodeNumber:
               resolved.episodeNumber ??
               (_isSeries ? _selectedEpisode?.number : null),
-          resumePosition: _effectiveResumePosition,
+      resumePosition: resumePosition,
           availableReleases: _releases,
           activeRelease: target,
-        ),
       );
+  }
+
+  /// Identitas film untuk ruangan Nonton Bareng (bukan alamat stream).
+  WatchPartyMedia get _watchPartyMedia => WatchPartyMedia(
+    title: _title.title,
+    year: _title.releaseYear,
+    kind: _isSeries ? 'series' : 'movie',
+    season: _isSeries ? _selectedSeason : null,
+    episode: _isSeries ? (_selectedEpisode?.number ?? 1) : null,
+    posterUrl: _title.posterUrl,
+    providerHint: _selectedRelease?.provider ?? _title.provider,
+    subjectId: _title.subjectId,
+    durationSec: _selectedEpisode?.durationSeconds ?? _title.durationSeconds,
+  );
+
+  /// Sumber putar host Nonton Bareng: sumber terbaik judul/episode ini,
+  /// mulai dari posisi 0 supaya semua peserta mulai bersamaan.
+  Future<PlaybackSource?> _resolveWatchPartySource() async {
+    var target = _selectedRelease;
+    if (target == null) {
+      await _loadStreams(refresh: true);
+      target = _selectedRelease;
+    }
+    if (target == null || !mounted) {
+      if (mounted) {
+        ref
+            .read(toastProvider.notifier)
+            .showWarning(
+              'Belum bisa memutar',
+              'Mencoba sumber lain tidak menemukan stream yang siap.',
+            );
+      }
+      return null;
+    }
+    try {
+      return await _buildPlaybackSource(target, resumePosition: Duration.zero);
     } on ProviderException catch (e) {
-      if (!mounted) return;
-      ref.read(toastProvider.notifier).showError('Gagal memutar', e.userMessage);
+      if (mounted) {
+        ref
+            .read(toastProvider.notifier)
+            .showError('Gagal memutar', e.userMessage);
+      }
+      return null;
     } catch (_) {
-      if (!mounted) return;
+      if (mounted) {
       ref
           .read(toastProvider.notifier)
           .showError('Gagal memutar', 'Sumber sedang sibuk, coba lagi.');
-    } finally {
-      if (mounted) setState(() => _busy = false);
+      }
+      return null;
     }
+  }
+
+  void _openWatchParty() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => WatchPartyScreen(
+          media: _watchPartyMedia,
+          resolveHostSource: _resolveWatchPartySource,
+        ),
+      ),
+    );
   }
 
   Future<void> _download([Release? release]) async {
@@ -461,6 +539,32 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
       return;
     }
     onDownload(target);
+  }
+
+  /// Tombol Nonton Bareng di bawah tombol Putar (preview tahap 1):
+  /// buat ruangan untuk film ini atau gabung ruangan teman.
+  Widget _buildWatchTogetherButton({required bool compact}) {
+    return SizedBox(
+      width: compact ? double.infinity : null,
+      child: OutlinedButton.icon(
+        key: const ValueKey('detail-watch-together-btn'),
+        onPressed: _busy ? null : _openWatchParty,
+        style: OutlinedButton.styleFrom(
+          backgroundColor: PilemColors.accent.withValues(
+            alpha: PilemColors.buttonBackgroundOpacity,
+          ),
+          foregroundColor: PilemColors.text,
+          side: const BorderSide(color: PilemColors.accent),
+          minimumSize: Size(compact ? double.infinity : 220, compact ? 50 : 48),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+          ),
+          textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+        ),
+        icon: const Icon(Icons.groups_rounded, size: 21),
+        label: const Text('Nonton Bareng'),
+      ),
+    );
   }
 
   // -- Build ------------------------------------------------------------------
@@ -607,6 +711,13 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
               label: Text(_streamsLoading ? 'Menyiapkan…' : playLabel),
             ),
           ),
+          const SizedBox(height: 10),
+          _buildWatchTogetherButton(compact: true),
+          const SizedBox(height: 6),
+          const Text(
+            'Ajak teman, filmnya jalan barengan',
+            style: TextStyle(color: PilemColors.textMuted, fontSize: 12.5),
+          ),
           const SizedBox(height: 14),
           Row(
             children: [
@@ -681,6 +792,7 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
                     : const Icon(Icons.play_arrow_rounded, size: 22),
                 label: Text(_streamsLoading ? 'Menyiapkan…' : playLabel),
               ),
+              _buildWatchTogetherButton(compact: false),
               _DesktopActionPill(
                 icon: _isFavorite
                     ? Icons.bookmark_rounded
@@ -836,7 +948,9 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
                   center: Alignment.topCenter,
                   radius: 0.92,
                   colors: [
-                    tintColor.withValues(alpha: _ambientTint != null ? 0.28 : 0.10),
+                    tintColor.withValues(
+                      alpha: _ambientTint != null ? 0.28 : 0.10,
+                    ),
                     tintColor.withValues(alpha: 0.0),
                   ],
                 ),
@@ -1021,11 +1135,14 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
                         ),
                       ),
                       child: Text(
-                        s.name ?? (s.number == 0 ? 'Specials' : 'Musim ${s.number}'),
+                        s.name ??
+                            (s.number == 0 ? 'Specials' : 'Musim ${s.number}'),
                         style: TextStyle(
                           fontSize: 12.5,
                           fontWeight: FontWeight.w700,
-                          color: active ? PilemColors.onAccent : PilemColors.text,
+                          color: active
+                              ? PilemColors.onAccent
+                              : PilemColors.text,
                         ),
                       ),
                     ),
@@ -1057,8 +1174,7 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
               final isSelected = _selectedEpisode?.number == ep.number;
               final prog =
                   _episodeProgress['${activeSeason.number}:${ep.number}'];
-              final epLabel =
-                  (ep.title != null && ep.title!.trim().isNotEmpty)
+              final epLabel = (ep.title != null && ep.title!.trim().isNotEmpty)
                   ? ep.title!.trim()
                   : 'Episode ${ep.number}';
               return Material(
@@ -1329,10 +1445,9 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
             if (widget.onOpenTitle != null) {
               widget.onOpenTitle!(item, Duration.zero);
             } else {
-              ref.read(detailSelectionProvider.notifier).open(
-                item,
-                Duration.zero,
-              );
+              ref
+                  .read(detailSelectionProvider.notifier)
+                  .open(item, Duration.zero);
             }
           },
         );
@@ -1372,11 +1487,7 @@ class _DesktopPosterSidebar extends StatelessWidget {
           ),
           const SizedBox(height: 14),
           if (qualityLabel != null && qualityLabel!.isNotEmpty)
-            _SidebarRow(
-              label: 'Kualitas',
-              value: qualityLabel!,
-              accent: true,
-            ),
+            _SidebarRow(label: 'Kualitas', value: qualityLabel!, accent: true),
           if (title.durationSeconds != null && title.durationSeconds! > 0)
             _SidebarRow(
               label: 'Durasi',
@@ -1410,7 +1521,10 @@ class _SidebarRow extends StatelessWidget {
         children: [
           Text(
             label,
-            style: const TextStyle(fontSize: 12.5, color: PilemColors.textMuted),
+            style: const TextStyle(
+              fontSize: 12.5,
+              color: PilemColors.textMuted,
+            ),
           ),
           const Spacer(),
           Text(
