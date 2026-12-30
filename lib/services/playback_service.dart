@@ -681,9 +681,15 @@ class PlaybackService extends Notifier<PlaybackState> {
   /// Putar [source] di pemutar internal, mulai dari
   /// [PlaybackSource.resumePosition] bila > 0.
   ///
+  /// [startPaused] membuka media lalu langsung menjeda (Nonton Bareng:
+  /// perangkat bersiap di posisi ruangan sebelum countdown/play host).
+  ///
   /// Melempar [ProviderException] dengan pesan Indonesia bila media gagal
   /// dibuka (termasuk bila token kedaluwarsa dan refresh sekali gagal).
-  Future<void> play({required PlaybackSource source}) async {
+  Future<void> play({
+    required PlaybackSource source,
+    bool startPaused = false,
+  }) async {
     final session = ++_sessionId;
     _reconnecting = false;
     _clearPendingResume();
@@ -750,6 +756,12 @@ class PlaybackService extends Notifier<PlaybackState> {
 
     try {
       await _openSource(source);
+      if (startPaused && session == _sessionId) {
+        try {
+          await _engine?.pause();
+        } catch (_) {}
+        state = state.copyWith(isPlaying: false);
+      }
     } on ProviderException catch (e) {
       state = state.copyWith(isLoading: false, error: e.userMessage);
       _showErrorToast('Tidak bisa memutar', e.userMessage);
@@ -888,8 +900,7 @@ class PlaybackService extends Notifier<PlaybackState> {
             ? source.title
             : resolved.title,
         resumePosition: _currentPosition,
-        selectedSubtitle:
-            resolved.selectedSubtitle ?? source.selectedSubtitle,
+        selectedSubtitle: resolved.selectedSubtitle ?? source.selectedSubtitle,
         availableReleases: releases.isNotEmpty
             ? releases
             : source.availableReleases,
@@ -909,9 +920,7 @@ class PlaybackService extends Notifier<PlaybackState> {
   /// Pilih rilis pengganti yang paling mirip sumber lama: jenis stream
   /// (DASH/MP4) sama dulu, lalu tinggi video sama bila diketahui.
   Release? _pickRelease(List<Release> releases, PlaybackSource source) {
-    final sameKind = releases
-        .where((r) => r.isDash == source.isDash)
-        .toList();
+    final sameKind = releases.where((r) => r.isDash == source.isDash).toList();
     final candidates = sameKind.isEmpty ? releases : sameKind;
     if (source.maxHeight != null) {
       for (final release in candidates) {
@@ -943,8 +952,7 @@ class PlaybackService extends Notifier<PlaybackState> {
     }
     return ProviderException(
       providerKey: source.title.provider,
-      userMessage:
-          'Tidak bisa memutar video ini. Periksa koneksi internet lalu coba lagi.',
+      userMessage: 'Tidak bisa memutar video ini. Periksa koneksi internet lalu coba lagi.',
       cause: error,
     );
   }
@@ -1314,10 +1322,7 @@ class PlaybackService extends Notifier<PlaybackState> {
             selectedQuality: option,
             source: _copySource(currentSource, activeRelease: targetRelease),
           );
-          _showInfoToast(
-            'Resolusi diubah',
-            'Kualitas video: ${option.label}.',
-          );
+          _showInfoToast('Resolusi diubah', 'Kualitas video: ${option.label}.');
           return;
         } catch (_) {}
       }
@@ -1624,7 +1629,8 @@ class PlaybackService extends Notifier<PlaybackState> {
       return true;
     }
     try {
-      final prepared = await (_catalog?.prepareSubtitle(
+      final prepared =
+          await (_catalog?.prepareSubtitle(
             track,
             season: _effectiveSubtitleSeason(_currentSource),
             episode: _currentSource?.episodeNumber,
@@ -1750,8 +1756,7 @@ class PlaybackService extends Notifier<PlaybackState> {
     if (_pendingResumeDurationKnown) _pendingResumePositionKnown = true;
     final target = _pendingResumePosition;
     if (target != null) {
-      if (_pendingResumeExpired ||
-          value >= target - _pendingResumeTolerance) {
+      if (_pendingResumeExpired || value >= target - _pendingResumeTolerance) {
         _clearPendingResume();
       } else {
         // Engine masih di awal padahal resume diminta: jangan timpa
@@ -1869,10 +1874,7 @@ class PlaybackService extends Notifier<PlaybackState> {
     final embedded = tracks
         .where(
           (t) =>
-              t.id != 'auto' &&
-              t.id != 'no' &&
-              t.uri != true &&
-              t.data != true,
+              t.id != 'auto' && t.id != 'no' && t.uri != true && t.data != true,
         )
         .toList();
     state = state.copyWith(embeddedSubtitles: embedded);
@@ -2010,7 +2012,8 @@ class PlaybackService extends Notifier<PlaybackState> {
 
     return unique.map((r) {
       final h = _qualityHeight(r.quality) ?? fallbackHeight;
-      final label = r.quality == ReleaseQuality.unknown ||
+      final label =
+          r.quality == ReleaseQuality.unknown ||
               r.quality == ReleaseQuality.multi
           ? (h != null && h > 0 ? '${h}p' : 'Otomatis')
           : r.quality.label;
@@ -2084,19 +2087,13 @@ class PlaybackService extends Notifier<PlaybackState> {
     if (options.isEmpty) return null;
     if (active != null) {
       if (active.id == 'auto') {
-        return options.firstWhere(
-          (o) => o.isAuto,
-          orElse: () => options.first,
-        );
+        return options.firstWhere((o) => o.isAuto, orElse: () => options.first);
       }
       for (final opt in options) {
         if (opt.videoTrack?.id == active.id) return opt;
       }
     }
-    return options.firstWhere(
-      (o) => o.isAuto,
-      orElse: () => options.first,
-    );
+    return options.firstWhere((o) => o.isAuto, orElse: () => options.first);
   }
 
   static String _trackLabel(mk.VideoTrack track) {
@@ -2191,8 +2188,7 @@ class PlaybackService extends Notifier<PlaybackState> {
       unawaited(_reconnectCurrentSource(source));
       return;
     }
-    const userMessage =
-        'Video gagal diputar. Periksa koneksi lalu coba lagi.';
+    const userMessage = 'Video gagal diputar. Periksa koneksi lalu coba lagi.';
     state = state.copyWith(
       error: userMessage,
       isPlaying: false,
@@ -2321,10 +2317,7 @@ class PlaybackService extends Notifier<PlaybackState> {
         isReconnecting: false,
         reconnectAttempt: 0,
       );
-      _showErrorToast(
-        'Video gagal diputar',
-        'Periksa koneksi lalu coba lagi.',
-      );
+      _showErrorToast('Video gagal diputar', 'Periksa koneksi lalu coba lagi.');
     }
   }
 

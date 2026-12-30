@@ -28,6 +28,7 @@ class RemoteConfig {
     this.hdPlay4uBaseUrl,
     this.hdPlay4uSecret,
     this.hdPlay4uSealKey,
+    this.watchPartyUrl,
     this.announcement,
   });
 
@@ -39,6 +40,10 @@ class RemoteConfig {
   /// bila situs merotasinya, tanpa rilis aplikasi baru.
   final String? hdPlay4uSecret;
   final String? hdPlay4uSealKey;
+
+  /// Alamat server Nonton Bareng (Worker ruangan); kosong berarti
+  /// aplikasi memakai alamat bawaan. Boleh https/wss.
+  final String? watchPartyUrl;
 
   /// Pengumuman singkat untuk pengguna; kosong berarti tidak ada.
   final String? announcement;
@@ -66,8 +71,13 @@ class RemoteConfig {
       pusatFilmBaseUrl: providerUrl('pusatfilm21'),
       samehadakuBaseUrl: providerUrl('samehadaku'),
       hdPlay4uBaseUrl: providerUrl('hdplay4u'),
-      hdPlay4uSecret: _validToken(providers is Map ? providers['hdplay4u_secret'] : null),
-      hdPlay4uSealKey: _validToken(providers is Map ? providers['hdplay4u_seal'] : null),
+      hdPlay4uSecret: _validToken(
+        providers is Map ? providers['hdplay4u_secret'] : null,
+      ),
+      hdPlay4uSealKey: _validToken(
+        providers is Map ? providers['hdplay4u_seal'] : null,
+      ),
+      watchPartyUrl: _validWatchPartyUrl(decoded['watchPartyUrl']),
       announcement: announcement,
     );
   }
@@ -77,6 +87,18 @@ class RemoteConfig {
     final trimmed = value.trim();
     if (trimmed.isEmpty || trimmed.length > 256) return null;
     return trimmed;
+  }
+
+  static String? _validWatchPartyUrl(Object? value) {
+    if (value is! String) return null;
+    final trimmed = value.trim();
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null ||
+        (uri.scheme != 'https' && uri.scheme != 'wss') ||
+        uri.host.isEmpty) {
+      return null;
+    }
+    return trimmed.replaceAll(RegExp(r'/+$'), '');
   }
 
   static String? _validHttpsUrl(Object? value) {
