@@ -949,7 +949,9 @@ class _TopHeader extends StatelessWidget {
                     child: Container(
                       padding: const EdgeInsets.all(5),
                       decoration: BoxDecoration(
-                        color: PilemColors.glass,
+                        color: PilemColors.surface.withValues(
+                          alpha: PilemColors.buttonBackgroundOpacity,
+                        ),
                         borderRadius: BorderRadius.circular(999),
                         border: Border.all(color: PilemColors.borderStrong),
                       ),
@@ -1041,9 +1043,13 @@ class _DesktopCapsuleTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final fg = active ? PilemColors.onAccent : PilemColors.textMuted;
+    final fg = active ? PilemColors.text : PilemColors.textMuted;
     return Material(
-      color: active ? PilemColors.accent : Colors.transparent,
+      color: active
+          ? PilemColors.accent.withValues(
+              alpha: PilemColors.buttonBackgroundOpacity,
+            )
+          : Colors.transparent,
       borderRadius: BorderRadius.circular(999),
       child: InkWell(
         onTap: onTap,
