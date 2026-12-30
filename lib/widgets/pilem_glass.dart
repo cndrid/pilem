@@ -86,8 +86,10 @@ class PilemGlassIconButton extends StatelessWidget {
           filter: ui.ImageFilter.blur(sigmaX: 10, sigmaY: 10),
           child: Material(
             color: active
-                ? PilemColors.accent.withValues(alpha: 0.24)
-                : const Color(0x8C141C19),
+                ? PilemColors.accent.withValues(
+                    alpha: PilemColors.buttonBackgroundOpacity,
+                  )
+                : const Color(0x33141C19),
             shape: CircleBorder(
               side: BorderSide(
                 color: active

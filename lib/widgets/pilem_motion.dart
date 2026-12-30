@@ -104,7 +104,9 @@ class _PilemMobileBottomBarState extends State<PilemMobileBottomBar> {
               height: 62,
               padding: const EdgeInsets.all(6),
               decoration: BoxDecoration(
-                color: PilemColors.glass,
+                color: PilemColors.surface.withValues(
+                  alpha: PilemColors.buttonBackgroundOpacity,
+                ),
                 borderRadius: BorderRadius.circular(999),
                 border: Border.all(color: PilemColors.borderStrong),
                 boxShadow: [
