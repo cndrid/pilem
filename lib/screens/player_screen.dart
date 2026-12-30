@@ -29,6 +29,87 @@ import '../widgets/subtitle_settings_panel.dart';
 /// Kecepatan putar yang ditawarkan (PRD §5.3).
 const List<double> _playbackRates = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 
+/// Batas pinch-zoom video ala YouTube: boleh sedikit di bawah 1,0 selama
+/// jari masih menempel (lalu snap kembali ke 1,0 saat dilepas), maksimum 3x.
+const double playerZoomMinScale = 0.85;
+const double playerZoomMaxScale = 3.0;
+
+/// Di bawah ambang ini zoom dianggap "tidak zoom" dan di-snap ke 1,0.
+const double playerZoomSnapThreshold = 1.05;
+
+double clampPlayerZoomScale(double scale) =>
+    scale.clamp(playerZoomMinScale, playerZoomMaxScale);
+
+/// Batasi geseran (pan) supaya tepi video tidak meninggalkan layar
+/// berlebihan: pada skala [scale], video selebar viewport membesar
+/// `(scale - 1) * viewport` sehingga offset maksimum setengahnya.
+/// Skala <= 1 tidak boleh bergeser sama sekali.
+Offset clampPlayerZoomOffset({
+  required Offset offset,
+  required double scale,
+  required Size viewport,
+}) {
+  if (scale <= 1.0 || viewport.isEmpty) return Offset.zero;
+  final maxDx = viewport.width * (scale - 1) / 2;
+  final maxDy = viewport.height * (scale - 1) / 2;
+  return Offset(
+    offset.dx.clamp(-maxDx, maxDx),
+    offset.dy.clamp(-maxDy, maxDy),
+  );
+}
+
+/// Offset baru saat pinch supaya titik video di bawah titik fokus awal
+/// tetap berada di bawah titik fokus saat ini (zoom mengelilingi jari,
+/// bukan mengelilingi tengah layar). Transform yang dipakai:
+/// `p' = center + offset + scale * (p - center)`.
+Offset playerZoomOffsetForFocal({
+  required Offset startOffset,
+  required double startScale,
+  required double newScale,
+  required Offset startFocal,
+  required Offset currentFocal,
+  required Size viewport,
+}) {
+  final center = Offset(viewport.width / 2, viewport.height / 2);
+  final ratio = newScale / startScale;
+  final raw =
+      (currentFocal - center) -
+      Offset(
+        (startFocal.dx - center.dx - startOffset.dx) * ratio,
+        (startFocal.dy - center.dy - startOffset.dy) * ratio,
+      );
+  return clampPlayerZoomOffset(
+    offset: raw,
+    scale: newScale,
+    viewport: viewport,
+  );
+}
+
+/// Rasio aspek PiP Android: dari dimensi video bila diketahui, selain itu
+/// 16:9. Android menolak rasio di luar 0,41841..2,39 (mis. video vertikal
+/// ekstrem / sinema ultra-lebar), jadi rasio di-clamp ke batas itu.
+(int, int) clampedPipAspect(int? width, int? height) {
+  if (width == null || height == null || width <= 0 || height <= 0) {
+    return (16, 9);
+  }
+  final ratio = width / height;
+  if (ratio > 2.39) return (239, 100);
+  if (ratio < 0.41841) return (100, 239);
+  final divisor = width.gcd(height);
+  return (width ~/ divisor, height ~/ divisor);
+}
+
+/// Auto-PiP (tekan Home / geser keluar saat menonton) hanya saat video
+/// benar-benar sedang diputar di Android dan pemutar belum ditutup.
+bool shouldAutoEnterPip({
+  required bool isAndroid,
+  required bool isPlaying,
+  required bool hasSource,
+  required bool hasError,
+  required bool isClosing,
+}) =>
+    isAndroid && isPlaying && hasSource && !hasError && !isClosing;
+
 /// Mode aspek rasio layar pemutar.
 enum PlayerAspectMode {
   fit,
@@ -112,6 +193,7 @@ class PlayerScreen extends ConsumerStatefulWidget {
 
 class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   static const _brightnessChannel = MethodChannel('pilem/brightness');
+  static const _pipChannel = MethodChannel('pilem/pip');
 
   VideoController? _videoController;
   Timer? _hideTimer;
@@ -130,8 +212,31 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   bool _brightnessModified = false;
   _PlayerHudState? _hud;
   _SwipeKind? _activeSwipe;
+  bool _swipeActivated = false;
   double _swipeStartValue = 0.5;
   double _swipeAccumulatedDy = 0.0;
+
+  // --- Pinch-zoom (di atas mode aspek rasio; kontrol tidak ikut zoom) ---
+  double _zoomScale = 1.0;
+  Offset _zoomOffset = Offset.zero;
+  bool _zoomIndicatorVisible = false;
+  Timer? _zoomIndicatorTimer;
+  // Baseline gestur scale yang sedang berjalan.
+  double _gestureStartScale = 1.0;
+  Offset _gestureStartOffset = Offset.zero;
+  Offset _gestureStartFocal = Offset.zero;
+  int _gesturePointerCount = 0;
+  bool _gestureIsPinch = false;
+  // Deteksi ketuk dua kali manual (tanpa onDoubleTap supaya ketuk sekali
+  // untuk tampil/sembunyi kontrol tidak tertunda menunggu ketukan kedua).
+  DateTime? _lastVideoTapAt;
+  Offset? _lastVideoTapPosition;
+  Offset? _currentVideoTapPosition;
+  bool _controlsVisibleBeforeLastTap = true;
+
+  // --- Picture-in-Picture (Android saja; Windows tidak ada PiP) ---
+  bool _isInPip = false;
+  String? _lastAutoPipSent;
 
   final _localSubPathController = TextEditingController();
   bool _pickingLocalSub = false;
@@ -148,6 +253,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     if (isMobilePlatform) {
       unawaited(_enterMobileImmersive());
       unawaited(_initBrightness());
+    }
+    if (Platform.isAndroid) {
+      _pipChannel.setMethodCallHandler(_handlePipMethodCall);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _syncAutoPip(ref.read(playbackServiceProvider));
+      });
     }
     final service = ref.read(playbackServiceProvider.notifier);
     final player = service.player;
@@ -172,7 +283,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   void dispose() {
     _hideTimer?.cancel();
     _hudTimer?.cancel();
+    _zoomIndicatorTimer?.cancel();
     _nextEpisodeTimer?.cancel();
+    if (Platform.isAndroid) {
+      _pipChannel.setMethodCallHandler(null);
+      unawaited(_setAutoPip(enabled: false, width: 16, height: 9));
+    }
     unawaited(_setWakelock(false));
     if (isMobilePlatform) {
       if (_brightnessModified) {
@@ -266,6 +382,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   Future<void> _close() async {
     if (_isClosing) return;
     _isClosing = true;
+    if (Platform.isAndroid) {
+      unawaited(_setAutoPip(enabled: false, width: 16, height: 9));
+    }
     _hudTimer?.cancel();
     _nextEpisodeTimer?.cancel();
     unawaited(_setWakelock(false));
@@ -386,38 +505,113 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     _showControls();
   }
 
-  void _handleVerticalDragStart(
-    DragStartDetails details,
-    double viewportWidth,
+  // --- Gestur area video -------------------------------------------------
+  // Satu jari vertikal = kecerahan (kiri) / volume (kanan), seperti semula.
+  // Dua jari = pinch-zoom 0,85-3,0x mengelilingi titik fokus.
+  // Satu jari saat zoom > 1 = geser (pan) video.
+  // Kunci sentuh / PiP = semua gestur video mati (ketuk tetap jalan untuk
+  // memunculkan tombol buka kunci).
+  bool _videoGesturesBlocked(PlaybackState playback) =>
+      _touchLocked ||
+      _isInPip ||
+      playback.hasError ||
+      (!playback.hasSource && !playback.isLoading);
+
+  void _handleScaleStart(
+    ScaleStartDetails details,
+    Size viewport,
     PlaybackState playback,
-    bool compact,
   ) {
-    if ((compact && _touchLocked) ||
-        playback.hasError ||
-        (!playback.hasSource && !playback.isLoading)) {
-      _activeSwipe = null;
-      return;
+    _gesturePointerCount = details.pointerCount;
+    _gestureIsPinch = details.pointerCount >= 2;
+    _gestureStartScale = _zoomScale;
+    _gestureStartOffset = _zoomOffset;
+    _gestureStartFocal = details.localFocalPoint;
+    _activeSwipe = null;
+    _swipeActivated = false;
+    if (_videoGesturesBlocked(playback)) return;
+    if (!_gestureIsPinch && _zoomScale <= 1.01) {
+      _swipeAccumulatedDy = 0.0;
+      if (details.localFocalPoint.dx < viewport.width / 2) {
+        _activeSwipe = _SwipeKind.brightness;
+        _swipeStartValue = _brightness;
+      } else {
+        _activeSwipe = _SwipeKind.volume;
+        _swipeStartValue = playback.volume;
+      }
+      _hudTimer?.cancel();
     }
-    _swipeAccumulatedDy = 0.0;
-    if (details.localPosition.dx < viewportWidth / 2) {
-      _activeSwipe = _SwipeKind.brightness;
-      _swipeStartValue = _brightness;
-    } else {
-      _activeSwipe = _SwipeKind.volume;
-      _swipeStartValue = playback.volume;
-    }
-    _hudTimer?.cancel();
   }
 
-  void _handleVerticalDragUpdate(
-    DragUpdateDetails details,
-    double viewportHeight,
+  void _handleScaleUpdate(
+    ScaleUpdateDetails details,
+    Size viewport,
+    PlaybackState playback,
     PlaybackService service,
   ) {
+    if (_videoGesturesBlocked(playback)) return;
+    // Jari kedua ditambah/dilepas di tengah gestur: baseline ulang supaya
+    // skala/offset tidak melompat, lalu tunggu update berikutnya.
+    if (details.pointerCount != _gesturePointerCount) {
+      _gesturePointerCount = details.pointerCount;
+      _gestureIsPinch = details.pointerCount >= 2;
+      _gestureStartScale = _zoomScale;
+      _gestureStartOffset = _zoomOffset;
+      _gestureStartFocal = details.localFocalPoint;
+      _swipeAccumulatedDy = 0.0;
+      if (_gestureIsPinch) {
+        _activeSwipe = null;
+        _hudTimer?.cancel();
+        if (mounted) setState(() => _hud = null);
+      }
+      return;
+    }
+    if (_gestureIsPinch) {
+      final newScale = clampPlayerZoomScale(
+        _gestureStartScale * details.scale,
+      );
+      final newOffset = playerZoomOffsetForFocal(
+        startOffset: _gestureStartOffset,
+        startScale: _gestureStartScale,
+        newScale: newScale,
+        startFocal: _gestureStartFocal,
+        currentFocal: details.localFocalPoint,
+        viewport: viewport,
+      );
+      setState(() {
+        _zoomScale = newScale;
+        _zoomOffset = newOffset;
+        _zoomIndicatorVisible = true;
+      });
+      _scheduleZoomIndicatorHide();
+      return;
+    }
+    if (_zoomScale > 1.01) {
+      // Pan satu jari saat zoom.
+      final raw =
+          _gestureStartOffset +
+          (details.localFocalPoint - _gestureStartFocal);
+      setState(() {
+        _zoomOffset = clampPlayerZoomOffset(
+          offset: raw,
+          scale: _zoomScale,
+          viewport: viewport,
+        );
+      });
+      return;
+    }
     final kind = _activeSwipe;
     if (kind == null) return;
-    _swipeAccumulatedDy += details.delta.dy;
-    final span = (viewportHeight * 0.65).clamp(160.0, 360.0);
+    if (!_swipeActivated) {
+      // Geser harus dominan vertikal dulu (seperti vertical-drag lama),
+      // supaya geser horizontal tidak memunculkan HUD volume/kecerahan.
+      final move = details.localFocalPoint - _gestureStartFocal;
+      if (move.dy.abs() < 10 || move.dy.abs() < move.dx.abs()) return;
+      _swipeActivated = true;
+    }
+    _swipeAccumulatedDy =
+        details.localFocalPoint.dy - _gestureStartFocal.dy;
+    final span = (viewport.height * 0.65).clamp(160.0, 360.0);
     final delta = -_swipeAccumulatedDy / span;
     if (kind == _SwipeKind.brightness) {
       final next = (_swipeStartValue + delta).clamp(0.01, 1.0);
@@ -441,10 +635,189 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     }
   }
 
-  void _handleVerticalDragEnd() {
-    if (_activeSwipe == null) return;
-    _activeSwipe = null;
-    _scheduleHudHide();
+  void _handleScaleEnd(ScaleEndDetails details) {
+    final wasPinch = _gestureIsPinch;
+    _gestureIsPinch = false;
+    _gesturePointerCount = 0;
+    if (_activeSwipe != null) {
+      _activeSwipe = null;
+      if (_swipeActivated) _scheduleHudHide();
+      _swipeActivated = false;
+    }
+    if (wasPinch &&
+        !_touchLocked &&
+        !_isInPip &&
+        _zoomScale != 1.0 &&
+        _zoomScale < playerZoomSnapThreshold) {
+      // Pinch mengecil / hampir 1x: snap kembali penuh.
+      setState(() {
+        _zoomScale = 1.0;
+        _zoomOffset = Offset.zero;
+        _zoomIndicatorVisible = true;
+      });
+      _scheduleZoomIndicatorHide();
+    }
+  }
+
+  void _scheduleZoomIndicatorHide() {
+    _zoomIndicatorTimer?.cancel();
+    _zoomIndicatorTimer = Timer(const Duration(milliseconds: 900), () {
+      if (mounted) setState(() => _zoomIndicatorVisible = false);
+    });
+  }
+
+  void _resetZoom() {
+    setState(() {
+      _zoomScale = 1.0;
+      _zoomOffset = Offset.zero;
+      _zoomIndicatorVisible = true;
+    });
+    _scheduleZoomIndicatorHide();
+  }
+
+  /// Ketuk area video. Tidak ada double-tap seek di pemutar ini (seek
+  /// ±10 detik lewat tombol tengah), jadi ketuk dua kali saat zoom =
+  /// reset zoom; selain itu ketuk = tampil/sembunyi kontrol seperti semula.
+  void _handleVideoTapDown(TapDownDetails details) {
+    _currentVideoTapPosition = details.localPosition;
+  }
+
+  void _handleVideoTap() {
+    final now = DateTime.now();
+    final lastAt = _lastVideoTapAt;
+    final lastPos = _lastVideoTapPosition;
+    final currentPos = _currentVideoTapPosition;
+    final isDoubleTap =
+        lastAt != null &&
+        now.difference(lastAt) < const Duration(milliseconds: 350) &&
+        (lastPos == null ||
+            currentPos == null ||
+            (currentPos - lastPos).distance < 120);
+    if (isDoubleTap && _zoomScale > 1.01 && !_touchLocked && !_isInPip) {
+      _lastVideoTapAt = null;
+      _resetZoom();
+      // Ketukan pertama tadi sempat men-toggle kontrol; kembalikan supaya
+      // double-tap reset tidak ikut mengubah tampil/sembunyi kontrol.
+      if (_controlsVisible != _controlsVisibleBeforeLastTap) {
+        setState(
+          () => _controlsVisible = _controlsVisibleBeforeLastTap,
+        );
+        if (_controlsVisible) _scheduleHideControls();
+      }
+      return;
+    }
+    _controlsVisibleBeforeLastTap = _controlsVisible;
+    _lastVideoTapAt = now;
+    _lastVideoTapPosition = _currentVideoTapPosition;
+    _toggleControls();
+  }
+
+  // --- Picture-in-Picture (Android) --------------------------------------
+  // Windows/desktop: tidak ada PiP, tombolnya tidak ditampilkan.
+  (int, int) _pipAspect() {
+    final playerState =
+        ref.read(playbackServiceProvider.notifier).player?.state;
+    final fromVideo = clampedPipAspect(playerState?.width, playerState?.height);
+    if (playerState?.width != null && playerState?.height != null) {
+      return fromVideo;
+    }
+    final fixed = _aspectMode.fixedRatio;
+    if (fixed != null) {
+      return clampedPipAspect((fixed * 100).round(), 100);
+    }
+    return fromVideo;
+  }
+
+  Future<void> _setAutoPip({
+    required bool enabled,
+    required int width,
+    required int height,
+  }) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _pipChannel.invokeMethod<void>('setAutoPip', {
+        'enabled': enabled,
+        'width': width,
+        'height': height,
+      });
+    } catch (_) {
+      // Perangkat lama / channel belum ada: auto-PiP saja yang tidak jalan.
+    }
+  }
+
+  void _syncAutoPip(PlaybackState playback) {
+    if (!Platform.isAndroid) return;
+    final (width, height) = _pipAspect();
+    final enabled = shouldAutoEnterPip(
+      isAndroid: true,
+      isPlaying: playback.isPlaying,
+      hasSource: playback.hasSource,
+      hasError: playback.hasError,
+      isClosing: _isClosing,
+    );
+    final key = '$enabled:$width:$height';
+    if (key == _lastAutoPipSent) return;
+    _lastAutoPipSent = key;
+    unawaited(_setAutoPip(enabled: enabled, width: width, height: height));
+  }
+
+  Future<void> _enterPip() async {
+    if (!Platform.isAndroid || _isInPip) return;
+    final (width, height) = _pipAspect();
+    _hideTimer?.cancel();
+    setState(() {
+      _controlsVisible = false;
+      _settingsMenuOpen = false;
+      _expandedSettingsSection = null;
+    });
+    var entered = false;
+    try {
+      entered =
+          await _pipChannel.invokeMethod<bool>('enterPip', {
+            'width': width,
+            'height': height,
+          }) ??
+          false;
+    } catch (_) {
+      entered = false;
+    }
+    if (!entered && mounted) {
+      _showControls();
+      _showHud(
+        Icons.picture_in_picture,
+        'PiP tidak tersedia di perangkat ini',
+        autoHideAfter: const Duration(milliseconds: 1600),
+      );
+    }
+  }
+
+  Future<void> _handlePipMethodCall(MethodCall call) async {
+    if (call.method != 'onPipModeChanged') return;
+    final inPip = call.arguments == true;
+    if (!mounted || inPip == _isInPip) return;
+    setState(() {
+      _isInPip = inPip;
+      if (inPip) {
+        // Di jendela PiP hanya video (+ subtitle); semua kontrol sembunyi.
+        _controlsVisible = false;
+        _settingsMenuOpen = false;
+        _expandedSettingsSection = null;
+        _downloadSubtitleOpen = false;
+        _zoomScale = 1.0;
+        _zoomOffset = Offset.zero;
+        _zoomIndicatorVisible = false;
+        _hud = null;
+      }
+    });
+    if (inPip) {
+      _hideTimer?.cancel();
+      _hudTimer?.cancel();
+    } else {
+      // Keluar PiP: kembali landscape immersive + kontrol tampil lagi.
+      unawaited(_enterMobileImmersive());
+      _showControls();
+      _syncAutoPip(ref.read(playbackServiceProvider));
+    }
   }
 
   void _showControls() {
@@ -952,6 +1325,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
     // Saat dijeda, kontrol harus muncul kembali; tangani countdown episode berikutnya.
     ref.listen<PlaybackState>(playbackServiceProvider, (previous, next) {
+      _syncAutoPip(next);
       if (previous?.isPlaying == true && next.isPlaying == false) {
         _showControls();
       }
@@ -999,6 +1373,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             // Simpan posisi terakhir (tombol kembali sistem / gesture).
             // Dilewati bila pop berasal dari tombol tutup (_close sudah stop).
             if (didPop && !_isClosing) {
+              if (Platform.isAndroid) {
+                unawaited(_setAutoPip(enabled: false, width: 16, height: 9));
+              }
               unawaited(service.stop());
             }
           },
@@ -1017,24 +1394,23 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
               Positioned.fill(
                 child: LayoutBuilder(
                   builder: (context, constraints) {
+                    final viewport = Size(
+                      constraints.maxWidth,
+                      constraints.maxHeight,
+                    );
                     return GestureDetector(
                       behavior: HitTestBehavior.opaque,
-                      onTap: _toggleControls,
-                      onVerticalDragStart: (details) =>
-                          _handleVerticalDragStart(
-                            details,
-                            constraints.maxWidth,
-                            playback,
-                            compact,
-                          ),
-                      onVerticalDragUpdate: (details) =>
-                          _handleVerticalDragUpdate(
-                            details,
-                            constraints.maxHeight,
-                            service,
-                          ),
-                      onVerticalDragEnd: (_) => _handleVerticalDragEnd(),
-                      onVerticalDragCancel: _handleVerticalDragEnd,
+                      onTapDown: _handleVideoTapDown,
+                      onTap: _handleVideoTap,
+                      onScaleStart: (details) =>
+                          _handleScaleStart(details, viewport, playback),
+                      onScaleUpdate: (details) => _handleScaleUpdate(
+                        details,
+                        viewport,
+                        playback,
+                        service,
+                      ),
+                      onScaleEnd: _handleScaleEnd,
                       child: _buildVideoArea(),
                     );
                   },
@@ -1050,7 +1426,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                   ),
                 ),
               ),
-              if (_controlsVisible && _touchLocked)
+              if (_controlsVisible && _touchLocked && !_isInPip)
                 Positioned(
                   top: 16,
                   left: 0,
@@ -1093,7 +1469,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                     ),
                   ),
                 ),
-              if (_controlsVisible && !_touchLocked) ...[
+              if (_controlsVisible && !_touchLocked && !_isInPip) ...[
                 Positioned(
                   top: 0,
                   left: 0,
@@ -1116,7 +1492,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                   ),
                 ),
               ],
-              if (_settingsMenuOpen && !_touchLocked) ...[
+              if (_settingsMenuOpen && !_touchLocked && !_isInPip) ...[
                 Positioned.fill(
                   child: GestureDetector(
                     behavior: HitTestBehavior.opaque,
@@ -1181,13 +1557,60 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                   ),
                 ),
               ],
-              if (_hud != null)
+              if (_zoomIndicatorVisible && !_isInPip)
+                Positioned(
+                  top: 16,
+                  left: 0,
+                  right: 0,
+                  child: SafeArea(
+                    bottom: false,
+                    child: Center(
+                      child: IgnorePointer(
+                        child: Container(
+                          key: const ValueKey('player-zoom-indicator'),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.72),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: PilemColors.accent.withValues(alpha: 0.7),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.zoom_in,
+                                size: 15,
+                                color: PilemColors.accent,
+                              ),
+                              const SizedBox(width: 5),
+                              Text(
+                                'Zoom ${(_zoomScale * 100).round()}%',
+                                style: const TextStyle(
+                                  color: PilemColors.text,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              if (_hud != null && !_isInPip)
                 Positioned.fill(
                   child: IgnorePointer(
                     child: Center(child: _buildHudOverlay(_hud!)),
                   ),
                 ),
-              if (playback.isLoading &&
+              if (!_isInPip &&
+                  playback.isLoading &&
                   !playback.isPlaying &&
                   !playback.isSwitchingQuality &&
                   !playback.isReconnecting &&
@@ -1200,7 +1623,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                     onCancel: _close,
                   ),
                 )
-              else if ((playback.isLoading ||
+              else if (!_isInPip &&
+                  (playback.isLoading ||
                       playback.isReconnecting ||
                       playback.isLoadingNextEpisode ||
                       (playback.isBuffering && playback.isPlaying)) &&
@@ -1247,7 +1671,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                   !playback.isLoading &&
                   !playback.hasError)
                 Center(child: _buildEmptyPanel()),
-              if (_shouldShowNextEpisodeCard(playback, currentEpKey))
+              if (!_isInPip &&
+                  _shouldShowNextEpisodeCard(playback, currentEpKey))
                 Positioned(
                   right: 16,
                   bottom: compact ? 88 : 96,
@@ -1264,7 +1689,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                     ),
                   ),
                 ),
-              if (_downloadSubtitleOpen)
+              if (_downloadSubtitleOpen && !_isInPip)
                 _DownloadSubtitlePanel(
                   initialQuery: subtitleSearchQuery(source.title.title),
                   releaseYear: source.title.releaseYear,
@@ -1345,8 +1770,29 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
               targetH = maxW / fixedRatio;
             }
           }
-          return Center(
-            child: SizedBox(width: targetW, height: targetH, child: mediaChild),
+          // Pinch-zoom diterapkan di atas mode aspek rasio; ClipRect
+          // memastikan video yang membesar tidak menutupi kontrol.
+          final effectiveOffset = clampPlayerZoomOffset(
+            offset: _zoomOffset,
+            scale: _zoomScale,
+            viewport: Size(maxW, maxH),
+          );
+          return ClipRect(
+            child: Transform.translate(
+              key: const ValueKey('player-zoom-transform'),
+              offset: effectiveOffset,
+              child: Transform.scale(
+                key: const ValueKey('player-zoom-scale'),
+                scale: _zoomScale,
+                child: Center(
+                  child: SizedBox(
+                    width: targetW,
+                    height: targetH,
+                    child: mediaChild,
+                  ),
+                ),
+              ),
+            ),
           );
         },
       ),
@@ -1489,7 +1935,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
               width: sideSize,
               height: sideSize,
               decoration: BoxDecoration(
-                color: PilemColors.bg.withValues(alpha: 0.56),
+                color: PilemColors.bg.withValues(
+                  alpha: PilemColors.buttonBackgroundOpacity,
+                ),
                 shape: BoxShape.circle,
                 border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
               ),
@@ -1510,8 +1958,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
               width: mainSize,
               height: mainSize,
               decoration: BoxDecoration(
-                color: PilemColors.accent,
+                color: PilemColors.accent.withValues(
+                  alpha: PilemColors.buttonBackgroundOpacity,
+                ),
                 shape: BoxShape.circle,
+                border: Border.all(color: PilemColors.accent),
                 boxShadow: [
                   BoxShadow(
                     color: PilemColors.accent.withValues(alpha: 0.42),
@@ -1523,7 +1974,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                 playback.isPlaying
                     ? Icons.pause_rounded
                     : Icons.play_arrow_rounded,
-                color: PilemColors.onAccent,
+                color: PilemColors.text,
                 size: compact ? 32 : 38,
               ),
             ),
@@ -1538,7 +1989,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
               width: sideSize,
               height: sideSize,
               decoration: BoxDecoration(
-                color: PilemColors.bg.withValues(alpha: 0.56),
+                color: PilemColors.bg.withValues(
+                  alpha: PilemColors.buttonBackgroundOpacity,
+                ),
                 shape: BoxShape.circle,
                 border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
               ),
@@ -1637,7 +2090,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                       vertical: 6,
                     ),
                     decoration: BoxDecoration(
-                      color: const Color(0xE6262C2E),
+                      color: const Color(0x33262C2E),
                       borderRadius: BorderRadius.circular(8),
                       border: Border.all(color: PilemColors.border),
                     ),
@@ -1681,8 +2134,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                       ),
                       decoration: BoxDecoration(
                         color: _settingsMenuOpen
-                            ? PilemColors.accent
-                            : const Color(0xE6262C2E),
+                            ? PilemColors.accent.withValues(
+                                alpha: PilemColors.buttonBackgroundOpacity,
+                              )
+                            : const Color(0x33262C2E),
                         borderRadius: BorderRadius.circular(8),
                         border: Border.all(
                           color: _settingsMenuOpen
@@ -1696,17 +2151,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                           Icon(
                             Icons.settings_outlined,
                             size: 15,
-                            color: _settingsMenuOpen
-                                ? PilemColors.onAccent
-                                : PilemColors.accent,
+                            color: PilemColors.accent,
                           ),
                           const SizedBox(width: 5),
                           Text(
                             'Pengaturan',
                             style: TextStyle(
-                              color: _settingsMenuOpen
-                                  ? PilemColors.onAccent
-                                  : PilemColors.text,
+                              color: PilemColors.text,
                               fontSize: compact ? 12 : 13,
                               fontWeight: FontWeight.w700,
                             ),
@@ -1724,8 +2175,50 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                   onMenuOpened: () => _hideTimer?.cancel(),
                   onMenuClosed: _scheduleHideControls,
                 ),
+                // 4. PiP (Android saja; Windows tidak mendukung PiP)
+                if (Platform.isAndroid) ...[
+                  const SizedBox(width: 8),
+                  Tooltip(
+                    message: 'Picture-in-Picture (PiP)',
+                    child: InkWell(
+                      key: const ValueKey('player-pip-btn'),
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () => unawaited(_enterPip()),
+                      child: Container(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: compact ? 9 : 12,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0x33262C2E),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: PilemColors.border),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              Icons.picture_in_picture,
+                              size: 15,
+                              color: PilemColors.accent,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              'PiP',
+                              style: TextStyle(
+                                color: PilemColors.text,
+                                fontSize: compact ? 12 : 13,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
                 const Spacer(),
-                // 4. Tutup di kanan bawah
+                // 5. Tutup di kanan bawah
                 TextButton(
                   onPressed: _close,
                   style: TextButton.styleFrom(
@@ -3190,7 +3683,7 @@ class _PlayerLoadingBackdropState extends State<_PlayerLoadingBackdrop> {
               bottom: 24,
               child: Center(
                 child: Material(
-                  color: const Color(0x8C141C19),
+                  color: const Color(0x33141C19),
                   borderRadius: BorderRadius.circular(999),
                   child: InkWell(
                     onTap: widget.onCancel,

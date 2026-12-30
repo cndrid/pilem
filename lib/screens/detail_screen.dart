@@ -580,8 +580,11 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
             child: ElevatedButton.icon(
               onPressed: _busy || _streamsLoading ? null : () => _play(),
               style: ElevatedButton.styleFrom(
-                backgroundColor: PilemColors.accent,
-                foregroundColor: PilemColors.onAccent,
+                backgroundColor: PilemColors.accent.withValues(
+                  alpha: PilemColors.buttonBackgroundOpacity,
+                ),
+                foregroundColor: PilemColors.text,
+                side: const BorderSide(color: PilemColors.accent),
                 minimumSize: const Size(double.infinity, 52),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(16),
@@ -597,7 +600,7 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
                       height: 18,
                       child: CircularProgressIndicator(
                         strokeWidth: 2.2,
-                        color: PilemColors.onAccent,
+                        color: PilemColors.text,
                       ),
                     )
                   : const Icon(Icons.play_arrow_rounded, size: 24),
@@ -651,8 +654,11 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
               ElevatedButton.icon(
                 onPressed: _busy || _streamsLoading ? null : () => _play(),
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: PilemColors.accent,
-                  foregroundColor: PilemColors.onAccent,
+                  backgroundColor: PilemColors.accent.withValues(
+                    alpha: PilemColors.buttonBackgroundOpacity,
+                  ),
+                  foregroundColor: PilemColors.text,
+                  side: const BorderSide(color: PilemColors.accent),
                   minimumSize: const Size(164, 50),
                   padding: const EdgeInsets.symmetric(horizontal: 24),
                   shape: RoundedRectangleBorder(

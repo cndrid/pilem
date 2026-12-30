@@ -525,7 +525,7 @@ class _LibCapsule extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: active ? PilemColors.accent : const Color(0xAD18211D),
+      color: active ? PilemColors.accent.withValues(alpha: PilemColors.buttonBackgroundOpacity) : PilemColors.surface.withValues(alpha: PilemColors.buttonBackgroundOpacity),
       borderRadius: BorderRadius.circular(999),
       child: InkWell(
         onTap: onTap,

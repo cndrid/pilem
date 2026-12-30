@@ -59,7 +59,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     'Film',
     'Serial',
     'Anime',
-    'Indonesia',
+    'Film Indonesia',
   ];
 
   CatalogService? _lastCatalog;
@@ -262,7 +262,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         return all.where((t) => t.mediaType == MediaType.series).toList();
       case 'Anime':
         return all.where(_isAnimeTitle).toList();
-      case 'Indonesia':
+      case 'Film Indonesia':
         return all.where(isIndonesianTitle).toList();
       default:
         return all;
@@ -334,7 +334,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               page: 1,
             );
             return _dedupeTitles([...fromFeed, ...found]);
-          case 'Indonesia':
+          case 'Film Indonesia':
             final found = await catalog.fetchCollection(
               _indonesiaCollection,
               page: 1,
@@ -402,7 +402,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         subtitle: 'Serial & film anime populer',
         providerFilter: 'samehadaku',
       ),
-      'Indonesia' => _indonesiaCollection,
+      'Film Indonesia' => _indonesiaCollection,
       _ => _trendingCollection,
     };
   }
@@ -488,6 +488,36 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     ),
                   ),
                   const SizedBox(height: 8),
+                  FutureBuilder<List<Title>>(
+                    future: isLoading
+                        ? null
+                        : _categoryFuture(catalog, feed, _selectedCategory),
+                    builder: (context, catSnapshot) {
+                      final catLoading =
+                          isLoading ||
+                          (catSnapshot.connectionState ==
+                                  ConnectionState.waiting &&
+                              !catSnapshot.hasData);
+                      final catTitles =
+                          catSnapshot.data ??
+                          _filterByCategory(feed, _selectedCategory);
+                      return _PosterHorizontalSection(
+                        title: _selectedCategory == 'Semua'
+                            ? 'Untuk Kamu'
+                            : 'Kategori $_selectedCategory',
+                        titles: catTitles.take(30).toList(),
+                        loading: catLoading,
+                        padX: padX,
+                        posterWidth: posterW,
+                        onSeeAll: () => _openCollection(
+                          _collectionForCategory(_selectedCategory),
+                        ),
+                        onOpenTitle: (t) =>
+                            widget.onOpenTitle(t, Duration.zero),
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 26),
                   _ContinueWatchingSection(
                     future: _continueFuture!,
                     compact: compact,
@@ -521,35 +551,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     },
                   ),
                   const SizedBox(height: 26),
-                  FutureBuilder<List<Title>>(
-                    future: isLoading
-                        ? null
-                        : _categoryFuture(catalog, feed, _selectedCategory),
-                    builder: (context, catSnapshot) {
-                      final catLoading =
-                          isLoading ||
-                          (catSnapshot.connectionState ==
-                                  ConnectionState.waiting &&
-                              !catSnapshot.hasData);
-                      final catTitles =
-                          catSnapshot.data ??
-                          _filterByCategory(feed, _selectedCategory);
-                      return _PosterHorizontalSection(
-                        title: _selectedCategory == 'Semua'
-                            ? 'Untuk Kamu'
-                            : 'Kategori $_selectedCategory',
-                        titles: catTitles.take(30).toList(),
-                        loading: catLoading,
-                        padX: padX,
-                        posterWidth: posterW,
-                        onSeeAll: () => _openCollection(
-                          _collectionForCategory(_selectedCategory),
-                        ),
-                        onOpenTitle: (t) =>
-                            widget.onOpenTitle(t, Duration.zero),
-                      );
-                    },
-                  ),
                   // Baris katalog genre & kurasi (Komedi, Horor, Aksi, Thriller,
                   // Romansa, Fiksi Ilmiah, Animasi, Fantasi, Drama, Kriminal,
                   // Petualangan, Netflix Originals, Marvel, Drama Korea).
@@ -640,7 +641,7 @@ class _CategoryPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: active ? PilemColors.accent : const Color(0xAD18211D),
+      color: active ? PilemColors.accent.withValues(alpha: PilemColors.buttonBackgroundOpacity) : PilemColors.surface.withValues(alpha: PilemColors.buttonBackgroundOpacity),
       borderRadius: BorderRadius.circular(999),
       child: InkWell(
         onTap: onTap,
