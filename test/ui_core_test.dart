@@ -114,7 +114,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Bilah kategori cepat.
-      for (final chip in ['Semua', 'Film', 'Serial', 'Anime', 'Indonesia']) {
+      for (final chip in ['Semua', 'Film', 'Serial', 'Anime', 'Film Indonesia']) {
         expect(find.text(chip), findsWidgets);
       }
       expect(find.text('Lanjut Nonton'), findsOneWidget);
