@@ -202,7 +202,10 @@ class PlayerScreen extends ConsumerStatefulWidget {
 
 class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   static const _brightnessChannel = MethodChannel('pilem/brightness');
+  static const _volumeChannel = MethodChannel('pilem/volume');
   static const _pipChannel = MethodChannel('pilem/pip');
+  static const _filesChannel = MethodChannel('pilem/files');
+  static const _mediaControlsChannel = MethodChannel('pilem/media_controls');
 
   VideoController? _videoController;
   Timer? _hideTimer;
@@ -219,6 +222,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   PlayerAspectMode _aspectMode = PlayerAspectMode.fit;
   double _brightness = 0.5;
   bool _brightnessModified = false;
+  double _deviceVolume = 0.8;
+  bool _volumeModified = false;
   _PlayerHudState? _hud;
   _SwipeKind? _activeSwipe;
   bool _swipeActivated = false;
@@ -243,9 +248,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   Offset? _currentVideoTapPosition;
   bool _controlsVisibleBeforeLastTap = true;
 
-  // --- Picture-in-Picture (Android saja; Windows tidak ada PiP) ---
+  // --- Picture-in-Picture & Media Notification (Android) ---
   bool _isInPip = false;
   String? _lastAutoPipSent;
+  String? _lastMediaNotifKey;
+  int _lastMediaNotifPositionSec = -1;
 
   final _localSubPathController = TextEditingController();
   bool _pickingLocalSub = false;
@@ -283,9 +290,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       unawaited(_initBrightness());
     }
     if (Platform.isAndroid) {
+      unawaited(_initDeviceVolume());
       _pipChannel.setMethodCallHandler(_handlePipMethodCall);
+      _mediaControlsChannel.setMethodCallHandler(_handleMediaControlCall);
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _syncAutoPip(ref.read(playbackServiceProvider));
+        if (!mounted) return;
+        final playback = ref.read(playbackServiceProvider);
+        _syncAutoPip(playback);
+        _syncMediaNotification(playback);
       });
     }
     final service = ref.read(playbackServiceProvider.notifier);
@@ -323,11 +335,18 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     _nextEpisodeTimer?.cancel();
     if (Platform.isAndroid) {
       _pipChannel.setMethodCallHandler(null);
+      _mediaControlsChannel.setMethodCallHandler(null);
       unawaited(_setAutoPip(enabled: false, width: 16, height: 9));
+      unawaited(_clearMediaNotification());
+      if (_volumeModified) {
+        _volumeModified = false;
+        unawaited(_restoreDeviceVolume());
+      }
     }
     unawaited(_setWakelock(false));
     if (isMobilePlatform) {
       if (_brightnessModified) {
+        _brightnessModified = false;
         unawaited(_resetBrightness());
       }
       unawaited(_exitMobileImmersive());
@@ -392,6 +411,56 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     } catch (_) {}
   }
 
+  Future<void> _initDeviceVolume() async {
+    if (!Platform.isAndroid) return;
+    try {
+      // Pastikan volume internal libmpv penuh (1.0) supaya level audio
+      // 100% mengikuti volume media perangkat tanpa terpotong ganda.
+      await ref.read(playbackServiceProvider.notifier).setVolume(1.0);
+    } catch (_) {}
+    try {
+      final level = await _volumeChannel.invokeMethod<double>(
+        'captureOriginalVolume',
+      );
+      if (mounted && level != null) {
+        _deviceVolume = level.clamp(0.0, 1.0);
+        if (_deviceVolume > 0) _lastVolume = _deviceVolume;
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _refreshDeviceVolume({bool updateSwipeStart = false}) async {
+    if (!Platform.isAndroid) return;
+    try {
+      final level = await _volumeChannel.invokeMethod<double>('getVolume');
+      if (!mounted || level == null) return;
+      final clamped = level.clamp(0.0, 1.0);
+      _deviceVolume = clamped;
+      if (updateSwipeStart &&
+          _activeSwipe == _SwipeKind.volume &&
+          !_swipeActivated) {
+        _swipeStartValue = clamped;
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _setDeviceVolume(double level) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _volumeChannel.invokeMethod<double>(
+        'setVolume',
+        level.clamp(0.0, 1.0),
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _restoreDeviceVolume() async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _volumeChannel.invokeMethod<void>('restoreOriginalVolume');
+    } catch (_) {}
+  }
+
   Future<void> _startPlayback() async {
     if (!mounted) return;
     final service = ref.read(playbackServiceProvider.notifier);
@@ -419,12 +488,18 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     _isClosing = true;
     if (Platform.isAndroid) {
       unawaited(_setAutoPip(enabled: false, width: 16, height: 9));
+      await _clearMediaNotification();
+      if (_volumeModified) {
+        _volumeModified = false;
+        await _restoreDeviceVolume();
+      }
     }
     _hudTimer?.cancel();
     _nextEpisodeTimer?.cancel();
     unawaited(_setWakelock(false));
     if (isMobilePlatform) {
       if (_brightnessModified) {
+        _brightnessModified = false;
         await _resetBrightness();
       }
       await _exitMobileImmersive();
@@ -541,9 +616,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   }
 
   // --- Gestur area video -------------------------------------------------
-  // Satu jari vertikal = kecerahan (kiri) / volume (kanan), seperti semula.
+  // Satu jari vertikal = kecerahan (kiri) / volume (kanan), tetap aktif
+  // meskipun layar sedang di-zoom (pan saat zoom dilakukan dengan 2 jari).
   // Dua jari = pinch-zoom 0,85-3,0x mengelilingi titik fokus.
-  // Satu jari saat zoom > 1 = geser (pan) video.
   // Kunci sentuh / PiP = semua gestur video mati (ketuk tetap jalan untuk
   // memunculkan tombol buka kunci).
   bool _videoGesturesBlocked(PlaybackState playback) =>
@@ -565,14 +640,17 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     _activeSwipe = null;
     _swipeActivated = false;
     if (_videoGesturesBlocked(playback)) return;
-    if (!_gestureIsPinch && _zoomScale <= 1.01) {
+    if (!_gestureIsPinch) {
       _swipeAccumulatedDy = 0.0;
       if (details.localFocalPoint.dx < viewport.width / 2) {
         _activeSwipe = _SwipeKind.brightness;
         _swipeStartValue = _brightness;
       } else {
         _activeSwipe = _SwipeKind.volume;
-        _swipeStartValue = playback.volume;
+        _swipeStartValue = Platform.isAndroid ? _deviceVolume : playback.volume;
+        if (Platform.isAndroid) {
+          unawaited(_refreshDeviceVolume(updateSwipeStart: true));
+        }
       }
       _hudTimer?.cancel();
     }
@@ -619,19 +697,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       _scheduleZoomIndicatorHide();
       return;
     }
-    if (_zoomScale > 1.01) {
-      // Pan satu jari saat zoom.
-      final raw =
-          _gestureStartOffset + (details.localFocalPoint - _gestureStartFocal);
-      setState(() {
-        _zoomOffset = clampPlayerZoomOffset(
-          offset: raw,
-          scale: _zoomScale,
-          viewport: viewport,
-        );
-      });
-      return;
-    }
     final kind = _activeSwipe;
     if (kind == null) return;
     if (!_swipeActivated) {
@@ -658,7 +723,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     } else {
       final next = (_swipeStartValue + delta).clamp(0.0, 1.0);
       if (next > 0) _lastVolume = next;
-      unawaited(service.setVolume(next));
+      if (Platform.isAndroid) {
+        _deviceVolume = next;
+        _volumeModified = true;
+        unawaited(_setDeviceVolume(next));
+      } else {
+        unawaited(service.setVolume(next));
+      }
       final icon = next <= 0.001
           ? Icons.volume_off
           : (next < 0.5 ? Icons.volume_down : Icons.volume_up);
@@ -668,12 +739,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   void _handleScaleEnd(ScaleEndDetails details) {
     final wasPinch = _gestureIsPinch;
+    final endedKind = _activeSwipe;
     _gestureIsPinch = false;
     _gesturePointerCount = 0;
     if (_activeSwipe != null) {
       _activeSwipe = null;
       if (_swipeActivated) _scheduleHudHide();
       _swipeActivated = false;
+    }
+    if (endedKind == _SwipeKind.volume && Platform.isAndroid) {
+      unawaited(_refreshDeviceVolume());
     }
     if (wasPinch &&
         !_touchLocked &&
@@ -763,6 +838,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     required bool enabled,
     required int width,
     required int height,
+    bool? isPlaying,
   }) async {
     if (!Platform.isAndroid) return;
     try {
@@ -770,6 +846,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         'enabled': enabled,
         'width': width,
         'height': height,
+        'isPlaying': isPlaying ?? enabled,
       });
     } catch (_) {
       // Perangkat lama / channel belum ada: auto-PiP saja yang tidak jalan.
@@ -786,15 +863,23 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       hasError: playback.hasError,
       isClosing: _isClosing,
     );
-    final key = '$enabled:$width:$height';
+    final key = '$enabled:${playback.isPlaying}:$width:$height';
     if (key == _lastAutoPipSent) return;
     _lastAutoPipSent = key;
-    unawaited(_setAutoPip(enabled: enabled, width: width, height: height));
+    unawaited(
+      _setAutoPip(
+        enabled: enabled,
+        width: width,
+        height: height,
+        isPlaying: playback.isPlaying,
+      ),
+    );
   }
 
   Future<void> _enterPip() async {
     if (!Platform.isAndroid || _isInPip) return;
     final (width, height) = _pipAspect();
+    final isPlaying = ref.read(playbackServiceProvider).isPlaying;
     _hideTimer?.cancel();
     setState(() {
       _controlsVisible = false;
@@ -807,6 +892,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           await _pipChannel.invokeMethod<bool>('enterPip', {
             'width': width,
             'height': height,
+            'isPlaying': isPlaying,
           }) ??
           false;
     } catch (_) {
@@ -819,6 +905,88 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         'PiP tidak tersedia di perangkat ini',
         autoHideAfter: const Duration(milliseconds: 1600),
       );
+    }
+  }
+
+  void _syncMediaNotification(PlaybackState playback) {
+    if (!Platform.isAndroid || _isClosing) return;
+    final source = playback.source ?? widget.source;
+    if (playback.hasError) {
+      unawaited(_clearMediaNotification());
+      return;
+    }
+    final title = source.title.title;
+    final subtitle =
+        source.seasonNumber != null && source.episodeNumber != null
+        ? 'Season ${source.seasonNumber} • Episode ${source.episodeNumber}'
+        : (source.title.releaseYear != null
+              ? 'Film • ${source.title.releaseYear}'
+              : 'Pilem');
+    final posSec = playback.position.inSeconds;
+    final durMs = playback.duration.inMilliseconds;
+    final stateKey = '$title|$subtitle|${playback.isPlaying}|$durMs';
+    final posDelta = (posSec - _lastMediaNotifPositionSec).abs();
+    if (stateKey == _lastMediaNotifKey && posDelta < 5) return;
+    _lastMediaNotifKey = stateKey;
+    _lastMediaNotifPositionSec = posSec;
+    unawaited(() async {
+      try {
+        await _mediaControlsChannel.invokeMethod<void>(
+          'updateMediaNotification',
+          {
+            'title': title,
+            'subtitle': subtitle,
+            'isPlaying': playback.isPlaying,
+            'positionMs': playback.position.inMilliseconds,
+            'durationMs': durMs,
+          },
+        );
+      } catch (_) {}
+    }());
+  }
+
+  Future<void> _clearMediaNotification() async {
+    if (!Platform.isAndroid) return;
+    _lastMediaNotifKey = null;
+    _lastMediaNotifPositionSec = -1;
+    try {
+      await _mediaControlsChannel.invokeMethod<void>('clearMediaNotification');
+    } catch (_) {}
+  }
+
+  Future<void> _handleMediaControlCall(MethodCall call) async {
+    if (!mounted) return;
+    final service = ref.read(playbackServiceProvider.notifier);
+    final playback = ref.read(playbackServiceProvider);
+    if (call.method == 'onMediaAction') {
+      final action = call.arguments as String?;
+      switch (action) {
+        case 'play':
+          if (!_wpLocked && !playback.isPlaying) {
+            unawaited(service.resume());
+          }
+        case 'pause':
+          if (!_wpLocked && playback.isPlaying) {
+            unawaited(service.pause());
+          }
+        case 'togglePlay':
+          if (!_wpLocked) {
+            _togglePlayPause();
+          }
+        case 'seekBackward':
+          if (!_wpLocked) {
+            _seekRelative(-10);
+          }
+        case 'seekForward':
+          if (!_wpLocked) {
+            _seekRelative(10);
+          }
+      }
+    } else if (call.method == 'onMediaSeekTo') {
+      final posMs = (call.arguments as num?)?.toInt();
+      if (posMs != null && !_wpLocked) {
+        unawaited(service.seek(Duration(milliseconds: posMs)));
+      }
     }
   }
 
@@ -1071,6 +1239,56 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   Future<void> _openLoadLocalSubtitleDialog() async {
     _hideTimer?.cancel();
+    if (Platform.isAndroid) {
+      if (_pickingLocalSub) return;
+      _pickingLocalSub = true;
+      try {
+        final picked = await _filesChannel.invokeMethod<String>(
+          'pickSubtitleFile',
+        );
+        if (!mounted) return;
+        if (picked != null && picked.trim().isNotEmpty) {
+          await ref
+              .read(playbackServiceProvider.notifier)
+              .loadLocalSubtitleFile(picked);
+        }
+        if (mounted) _showControls();
+        return;
+      } catch (_) {
+        // Fallback ke dialog manual bila pemilih file sistem tidak tersedia.
+      } finally {
+        _pickingLocalSub = false;
+      }
+    }
+    if (Platform.isWindows) {
+      if (_pickingLocalSub) return;
+      _pickingLocalSub = true;
+      try {
+        final res = await Process.run('powershell', [
+          '-NoProfile',
+          '-STA',
+          '-Command',
+          'Add-Type -AssemblyName System.Windows.Forms; '
+              '\$d = New-Object System.Windows.Forms.OpenFileDialog; '
+              '\$d.Filter = "File Subtitle (*.srt;*.vtt;*.ass;*.ssa;*.sub)|*.srt;*.vtt;*.ass;*.ssa;*.sub|Semua File (*.*)|*.*"; '
+              'if (\$d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output \$d.FileName }',
+        ]);
+        final chosen = (res.stdout as String).trim();
+        if (!mounted) return;
+        if (chosen.isNotEmpty) {
+          await ref
+              .read(playbackServiceProvider.notifier)
+              .loadLocalSubtitleFile(chosen);
+        }
+        if (mounted) _showControls();
+        return;
+      } catch (_) {
+        // Fallback ke dialog manual.
+      } finally {
+        _pickingLocalSub = false;
+      }
+    }
+    if (!mounted) return;
     String? errorText;
     await showDialog<void>(
       context: context,
@@ -1705,6 +1923,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     // Saat dijeda, kontrol harus muncul kembali; tangani countdown episode berikutnya.
     ref.listen<PlaybackState>(playbackServiceProvider, (previous, next) {
       _syncAutoPip(next);
+      _syncMediaNotification(next);
       if (previous?.isPlaying == true && next.isPlaying == false) {
         _showControls();
       }

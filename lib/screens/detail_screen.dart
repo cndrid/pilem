@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart' hide Title;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../app_shell.dart';
+import '../data/app_database.dart' show WatchHistoryEntry;
 import '../data/fake_catalog_service.dart';
 import '../data/repositories.dart';
 import '../design/pilem_theme.dart';
@@ -84,11 +85,32 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
   /// Progres tonton per episode: "$season:$episode" -> rasio 0.0–1.0.
   Map<String, double> _episodeProgress = {};
 
+  /// Entri riwayat tonton terbaru milik judul ini: "$season:$episode" -> entry.
+  Map<String, WatchHistoryEntry> _historyByKey = {};
+
   Title get _title => _details?.title ?? widget.title;
 
-  /// Resume hanya berlaku untuk episode terakhir ditonton; memilih
-  /// episode lain mulai dari awal.
+  static Duration _resumeDurationForEntry(WatchHistoryEntry entry) {
+    if (entry.completed || entry.progressSeconds < 5) return Duration.zero;
+    final dur = entry.durationSeconds;
+    if (dur != null && dur > 0 && entry.progressSeconds >= 0.9 * dur) {
+      return Duration.zero;
+    }
+    return Duration(seconds: entry.progressSeconds);
+  }
+
+  /// Resume berlaku untuk film / episode terakhir ditonton — membaca dari
+  /// riwayat lokal terlebih dahulu agar selalu sinkron setelah keluar dari
+  /// pemutar maupun saat dibuka dari Beranda/Cari, dengan fallback ke
+  /// [widget.resumePosition].
   Duration get _effectiveResumePosition {
+    final key = _isSeries
+        ? '${_selectedSeason ?? 0}:${_selectedEpisode?.number ?? 0}'
+        : '0:0';
+    final saved = _historyByKey[key];
+    if (saved != null) {
+      return _resumeDurationForEntry(saved);
+    }
     if (widget.resumePosition <= Duration.zero) return Duration.zero;
     final resumeEpisode = widget.resumeEpisode;
     if (resumeEpisode == null) return widget.resumePosition;
@@ -144,16 +166,21 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
           .listHistory();
       if (!mounted) return;
       final map = <String, double>{};
+      final byKey = <String, WatchHistoryEntry>{};
       for (final entry in history) {
         if (entry.provider != widget.title.provider) continue;
         if (entry.subjectId != widget.title.subjectId) continue;
+        final key = '${entry.seasonNumber}:${entry.episodeNumber}';
+        byKey[key] = entry;
         if (entry.durationSeconds == null || entry.durationSeconds! <= 0) {
           continue;
         }
-        map['${entry.seasonNumber}:${entry.episodeNumber}'] =
-            entry.progressSeconds / entry.durationSeconds!;
+        map[key] = entry.progressSeconds / entry.durationSeconds!;
       }
-      setState(() => _episodeProgress = map);
+      setState(() {
+        _episodeProgress = map;
+        _historyByKey = byKey;
+      });
     } catch (_) {}
   }
 
@@ -571,6 +598,11 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<int>(watchHistoryVersionProvider, (prev, next) {
+      if (prev != null && prev != next) {
+        unawaited(_loadEpisodeProgress());
+      }
+    });
     final compact = isCompactLayout(context);
     if (_detailsLoading) {
       return const Center(child: CircularProgressIndicator());

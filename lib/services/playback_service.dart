@@ -30,6 +30,13 @@ const Duration _pendingResumeWindow = Duration(seconds: 15);
 /// Selisih posisi dari target resume yang masih dianggap "sudah sampai".
 const Duration _pendingResumeTolerance = Duration(seconds: 5);
 
+/// Jeda minimum antar percobaan seek fallback resume agar tidak spam engine
+/// bila seek pertama diabaikan saat buffering/demuxer belum siap.
+const Duration _pendingResumeRetryInterval = Duration(milliseconds: 900);
+
+/// Batas maksimum percobaan seek fallback resume dalam satu sesi buka media.
+const int _pendingResumeMaxAttempts = 4;
+
 // ---------------------------------------------------------------------------
 // Engine pemutar (abstraksi di atas media_kit Player)
 // ---------------------------------------------------------------------------
@@ -609,6 +616,8 @@ class PlaybackService extends Notifier<PlaybackState> {
   DateTime? _pendingResumeDeadline;
   bool _pendingResumeDurationKnown = false;
   bool _pendingResumePositionKnown = false;
+  int _pendingResumeAttempts = 0;
+  DateTime? _lastPendingResumeSeekAt;
   Duration _lastEnginePosition = Duration.zero;
 
   Duration _lastSavedPosition = Duration.zero;
@@ -1282,6 +1291,7 @@ class PlaybackService extends Notifier<PlaybackState> {
     // 1. Pindah trek langsung pada stream adaptif (tanpa membuka ulang media).
     final track = option.videoTrack;
     if (track != null) {
+      final resumeAt = _currentPosition;
       _userPickedVideoTrack = true;
       try {
         await _engine?.setVideoTrack(track);
@@ -1291,6 +1301,12 @@ class PlaybackService extends Notifier<PlaybackState> {
           'Trek resolusi tidak dapat diterapkan.',
         );
         return;
+      }
+      if (resumeAt > const Duration(seconds: 3)) {
+        _armPendingResume(
+          resumeAt,
+          durationAlreadyKnown: _currentDuration > Duration.zero,
+        );
       }
       state = state.copyWith(selectedQuality: option);
       _showInfoToast('Resolusi diubah', 'Kualitas video: ${option.label}.');
@@ -1315,9 +1331,16 @@ class PlaybackService extends Notifier<PlaybackState> {
         wantedHeight,
       );
       if (trackOpt != null && trackOpt.videoTrack != null) {
+        final resumeAt = _currentPosition;
         _userPickedVideoTrack = true;
         try {
           await _engine?.setVideoTrack(trackOpt.videoTrack!);
+          if (resumeAt > const Duration(seconds: 3)) {
+            _armPendingResume(
+              resumeAt,
+              durationAlreadyKnown: _currentDuration > Duration.zero,
+            );
+          }
           state = state.copyWith(
             selectedQuality: option,
             source: _copySource(currentSource, activeRelease: targetRelease),
@@ -1685,7 +1708,10 @@ class PlaybackService extends Notifier<PlaybackState> {
 
   // -- Pelacakan posisi + selesai -------------------------------------------
 
-  void _armPendingResume(Duration resumePosition) {
+  void _armPendingResume(
+    Duration resumePosition, {
+    bool durationAlreadyKnown = false,
+  }) {
     _lastEnginePosition = Duration.zero;
     if (resumePosition <= Duration.zero) {
       _clearPendingResume();
@@ -1693,8 +1719,10 @@ class PlaybackService extends Notifier<PlaybackState> {
     }
     _pendingResumePosition = resumePosition;
     _pendingResumeDeadline = _now.add(_pendingResumeWindow);
-    _pendingResumeDurationKnown = false;
+    _pendingResumeDurationKnown = durationAlreadyKnown;
     _pendingResumePositionKnown = false;
+    _pendingResumeAttempts = 0;
+    _lastPendingResumeSeekAt = null;
   }
 
   void _clearPendingResume() {
@@ -1702,6 +1730,8 @@ class PlaybackService extends Notifier<PlaybackState> {
     _pendingResumeDeadline = null;
     _pendingResumeDurationKnown = false;
     _pendingResumePositionKnown = false;
+    _pendingResumeAttempts = 0;
+    _lastPendingResumeSeekAt = null;
   }
 
   bool get _pendingResumeExpired {
@@ -1709,10 +1739,11 @@ class PlaybackService extends Notifier<PlaybackState> {
     return deadline != null && _now.isAfter(deadline);
   }
 
-  /// Fallback resume sekali jalan: bila durasi sudah diketahui dan
-  /// posisi engine masih jauh di belakang target, seek ke target.
-  /// Bila posisi sudah dekat target (Media.start bekerja), selesai
-  /// tanpa seek tambahan.
+  /// Fallback resume dengan verifikasi & retry terbatas: bila durasi sudah
+  /// diketahui dan posisi engine masih jauh di belakang target, seek ke target
+  /// dan pertahankan target sampai engine benar-benar tiba di dekat target
+  /// (atau batas percobaan/waktu tercapai). Ini mencegah seek awal yang
+  /// diabaikan libmpv/HLS saat buffering membuat video mengulang dari 0:00.
   void _maybeApplyPendingResume() {
     final target = _pendingResumePosition;
     if (target == null) return;
@@ -1736,14 +1767,24 @@ class PlaybackService extends Notifier<PlaybackState> {
       _clearPendingResume();
       return;
     }
-    _clearPendingResume();
+    if (_pendingResumeAttempts >= _pendingResumeMaxAttempts) {
+      _clearPendingResume();
+      return;
+    }
+    final lastSeekAt = _lastPendingResumeSeekAt;
+    if (lastSeekAt != null &&
+        _now.difference(lastSeekAt) < _pendingResumeRetryInterval) {
+      return;
+    }
+    _pendingResumeAttempts++;
+    _lastPendingResumeSeekAt = _now;
     _currentPosition = target;
     state = state.copyWith(position: target);
     unawaited(() async {
       try {
         await _engine?.seek(target);
       } catch (_) {
-        // Gagal seek resume bukan fatal — mulai dari awal.
+        // Gagal seek resume bukan fatal — dicoba ulang bila masih ada jatah.
       }
     }());
   }
@@ -1795,6 +1836,7 @@ class PlaybackService extends Notifier<PlaybackState> {
           isCompleted: false,
         );
       }
+      _maybeApplyPendingResume();
     } else if (state.isPlaying) {
       state = state.copyWith(isPlaying: false);
     }
@@ -1803,6 +1845,12 @@ class PlaybackService extends Notifier<PlaybackState> {
   void _onBuffering(bool buffering) {
     if (state.isBuffering != buffering) {
       state = state.copyWith(isBuffering: buffering);
+    }
+    if (!buffering && _pendingResumePosition != null) {
+      if (_currentDuration > Duration.zero) {
+        _pendingResumeDurationKnown = true;
+      }
+      _maybeApplyPendingResume();
     }
   }
 

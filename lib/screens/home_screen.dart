@@ -64,6 +64,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
   CatalogService? _lastCatalog;
   String? _lastProviderKey;
+  int _lastHistoryVersion = -1;
   Future<List<Title>>? _feedFuture;
   Future<List<ContinueWatchingEntry>>? _continueFuture;
   String _selectedCategory = 'Semua';
@@ -418,8 +419,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final catalog = ref.watch(catalogServiceProvider);
     final providerKey = ref.watch(activeProviderProvider);
     final posterSize = ref.watch(posterSizeProvider);
+    final historyVersion = ref.watch(watchHistoryVersionProvider);
     final compact = isCompactLayout(context);
     _ensureFutures(catalog, providerKey);
+    if (_lastHistoryVersion != historyVersion) {
+      _lastHistoryVersion = historyVersion;
+      _continueFuture = ref
+          .read(watchHistoryRepositoryProvider)
+          .listContinueWatching();
+    }
 
     final padX = compact ? 18.0 : 36.0;
     final posterW = (compact ? 128.0 : 158.0) * posterWidthScale(posterSize);

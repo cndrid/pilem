@@ -207,5 +207,37 @@ void main() {
 
       await tester.pump(const Duration(seconds: 2));
     });
+
+    testWidgets(
+        'setelah pinch-zoom, geser 1 jari vertikal tetap atur volume & '
+        'kecerahan tanpa menggeser video', (tester) async {
+      await pumpPlayer(tester);
+      await pinchOut(tester);
+      final scaleBefore = zoomScaleOf(tester);
+      expect(scaleBefore, greaterThan(1.5));
+
+      Future<void> swipeUpAt(double x) async {
+        final g = await tester.startGesture(Offset(x, 220));
+        await tester.pump();
+        await g.moveTo(Offset(x, 180));
+        await tester.pump();
+        await g.moveTo(Offset(x, 120));
+        await tester.pump();
+        await g.up();
+        await tester.pump();
+      }
+
+      // Geser 1 jari vertikal ke atas di sisi kanan (x = 560) -> Volume.
+      await swipeUpAt(560);
+      expect(find.textContaining('Volume '), findsOneWidget);
+      expect(zoomScaleOf(tester), closeTo(scaleBefore, 0.001));
+
+      // Geser 1 jari vertikal ke atas di sisi kiri (x = 160) -> Kecerahan.
+      await swipeUpAt(160);
+      expect(find.textContaining('Kecerahan '), findsOneWidget);
+      expect(zoomScaleOf(tester), closeTo(scaleBefore, 0.001));
+
+      await tester.pump(const Duration(seconds: 2));
+    });
   });
 }

@@ -21,8 +21,29 @@ final favoritesRepositoryProvider = Provider<FavoritesRepository>((ref) {
   return FavoritesRepository(ref.watch(appDatabaseProvider));
 });
 
+class WatchHistoryVersionNotifier extends Notifier<int> {
+  @override
+  int build() => 0;
+
+  void bump() => state = state + 1;
+}
+
+/// Counter versi riwayat tontonan — naik tiap kali progres disimpan/dihapus
+/// sehingga Beranda (Lanjut Nonton) dan Detail otomatis menyegarkan.
+final watchHistoryVersionProvider =
+    NotifierProvider<WatchHistoryVersionNotifier, int>(
+  WatchHistoryVersionNotifier.new,
+);
+
 final watchHistoryRepositoryProvider = Provider<WatchHistoryRepository>((ref) {
-  return WatchHistoryRepository(ref.watch(appDatabaseProvider));
+  return WatchHistoryRepository(
+    ref.watch(appDatabaseProvider),
+    onChanged: () {
+      try {
+        ref.read(watchHistoryVersionProvider.notifier).bump();
+      } catch (_) {}
+    },
+  );
 });
 
 final downloadsRepositoryProvider = Provider<DownloadsRepository>((ref) {
@@ -123,9 +144,10 @@ class FavoritesRepository {
 
 /// Riwayat tontonan + posisi lanjut-menonton (maks. 100 item).
 class WatchHistoryRepository {
-  WatchHistoryRepository(this._db);
+  WatchHistoryRepository(this._db, {this.onChanged});
 
   final AppDatabase _db;
+  final void Function()? onChanged;
 
   /// Batas riwayat (PRD §5.5): paling lama dibuang.
   static const int maxItems = 100;
@@ -196,6 +218,7 @@ class WatchHistoryRepository {
           ),
         );
     await _trimToMaxItems();
+    onChanged?.call();
   }
 
   /// Daftar riwayat lengkap, terakhir ditonton dulu.
@@ -219,11 +242,13 @@ class WatchHistoryRepository {
   /// Hapus satu entri riwayat (langsung, tanpa konfirmasi).
   Future<void> deleteEntry(int id) async {
     await (_db.delete(_db.watchHistory)..where((t) => t.id.equals(id))).go();
+    onChanged?.call();
   }
 
   /// Bersihkan seluruh riwayat (dipanggil setelah konfirmasi di UI).
   Future<void> clearHistory() async {
     await _db.delete(_db.watchHistory).go();
+    onChanged?.call();
   }
 
   /// Tandai selesai (progres >= 90% atau EOF): item hilang dari deck
@@ -247,6 +272,7 @@ class WatchHistoryRepository {
             updatedAt: Value(_nowMs()),
           ),
         );
+    onChanged?.call();
   }
 
   Future<void> _trimToMaxItems() async {
