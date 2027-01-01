@@ -22,7 +22,6 @@ import 'package:pilem/data/repositories.dart';
 import 'package:pilem/design/pilem_theme.dart';
 import 'package:pilem/models/catalog.dart';
 import 'package:pilem/screens/detail_screen.dart';
-import 'package:pilem/screens/downloads_screen.dart';
 import 'package:pilem/screens/history_screen.dart';
 import 'package:pilem/screens/library_screen.dart';
 import 'package:pilem/screens/player_screen.dart';
@@ -120,10 +119,6 @@ class RealHttpOverrides extends HttpOverrides {
   }
 }
 
-Uint8List _testData(int size) {
-  return Uint8List.fromList(List<int>.generate(size, (i) => i % 256));
-}
-
 void main() {
   if (Platform.isLinux) {
     open.overrideFor(OperatingSystem.linux, () {
@@ -137,7 +132,6 @@ void main() {
 
   late AppDatabase db;
   late Directory tmpDir;
-  HttpServer? server;
 
   setUp(() async {
     db = AppDatabase.forTest(NativeDatabase.memory());
@@ -149,39 +143,11 @@ void main() {
   });
 
   tearDown(() async {
-    await server?.close(force: true);
-    server = null;
     await db.close();
     if (await tmpDir.exists()) {
       await tmpDir.delete(recursive: true);
     }
   });
-
-  Future<HttpServer> startServer(Uint8List data) async {
-    final srv = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    srv.listen((request) async {
-      final response = request.response;
-      response.headers.set('etag', 'v1');
-      final range = request.headers.value('range');
-      if (range != null) {
-        final match = RegExp(r'bytes=(\d+)-').firstMatch(range);
-        final start = match == null ? 0 : int.parse(match.group(1)!);
-        response.statusCode = HttpStatus.partialContent;
-        response.headers.set(
-          'content-range',
-          'bytes $start-${data.length - 1}/${data.length}',
-        );
-        response.headers.set('content-length', '${data.length - start}');
-        response.add(data.sublist(start));
-      } else {
-        response.headers.set('content-length', '${data.length}');
-        response.add(data);
-      }
-      await response.close();
-    });
-    server = srv;
-    return srv;
-  }
 
   Future<void> pumpApp(
     WidgetTester tester, {
@@ -252,91 +218,22 @@ void main() {
     expect(find.byType(DetailScreen), findsOneWidget);
   });
 
-  testWidgets('unduh via server lokal → layar Unduhan menampilkan tugas',
+  testWidgets('tombol Unduh di Detail menampilkan popup dalam pengembangan',
       (tester) async {
-    // Seluruh bodi berjalan di zona HttpOverrides nyata (lihat
-    // [RealHttpOverrides]): klien unduhan harus klien dart:io asli,
-    // bukan mock 400 milik flutter_test.
-    await HttpOverrides.runZoned(() async {
-      final data = _testData(200 * 1024);
-      final srv = await startServer(data);
-      await pumpApp(tester, catalog: LocalServerCatalog(srv, data));
+    await pumpApp(tester);
 
-      await searchFromHeader(tester, 'Dune');
-      await openFirstResult(tester);
+    await searchFromHeader(tester, 'Dune');
+    await openFirstResult(tester);
 
-      // Tombol 'Unduh' di baris aksi Detail.
-      expect(find.text('Unduh'), findsWidgets);
-      await tester.tap(find.text('Unduh').first);
-      // I/O nyata (Directory.create + HttpClient) tidak jalan di zona
-      // FakeAsync testWidgets — beri waktu lewat runAsync (zona async
-      // nyata) supaya startDownload bisa membuat tugas.
-      await tester.runAsync(() async {
-        await Future<void>.delayed(const Duration(seconds: 1));
-      });
-      await tester.pump();
-      await tester.pump(const Duration(seconds: 1));
-      // Tunggu navigasi ke Unduhan (bukan pumpAndSettle — DownloadsScreen
-      // punya timer periodik 1 dtk yang tidak pernah settle).
-      var navigated = false;
-      for (var i = 0; i < 60; i++) {
-        await tester.runAsync(() async {
-          await Future<void>.delayed(const Duration(milliseconds: 100));
-        });
-        await tester.pump(const Duration(milliseconds: 100));
-        if (find.byType(DownloadsScreen).evaluate().isNotEmpty) {
-          navigated = true;
-          break;
-        }
-      }
-      expect(navigated, isTrue);
-      expect(find.byType(DownloadsScreen), findsOneWidget);
-      expect(find.text('Unduhan dimulai'), findsOneWidget);
+    expect(find.text('Unduh'), findsWidgets);
+    await tester.tap(find.text('Unduh').first);
+    await tester.pumpAndSettle();
 
-      // Tunggu unduhan selesai (transfer HTTP juga butuh async nyata).
-      Download? done;
-      String lastStatus = '-';
-      for (var i = 0; i < 40; i++) {
-        await tester.runAsync(() async {
-          await Future<void>.delayed(const Duration(milliseconds: 300));
-        });
-        await tester.pump(const Duration(milliseconds: 500));
-        final tasks = await DownloadsRepository(db).listDownloads();
-        if (tasks.isNotEmpty) {
-          lastStatus = tasks.first.status;
-          if (lastStatus == DownloadStatus.completed) {
-            done = tasks.first;
-            break;
-          }
-        }
-      }
-      expect(done, isNotNull, reason: 'status terakhir: $lastStatus');
-      final completed = done!;
-      // Baca file WAJIB lewat runAsync: I/O file nyata yang di-await
-      // langsung di zona FakeAsync testWidgets tidak pernah selesai.
-      final bytes = await tester.runAsync(
-        () => File(completed.destinationPath).readAsBytes(),
-      );
-      expect(bytes, isNotNull);
-      expect(bytes, data);
-      // Metadata resume kini tersimpan di DB (updateMeta integrasi M0).
-      expect(completed.attempt, 0);
-      expect(completed.etag, 'v1');
-      expect(find.textContaining('Dune: Part Two'), findsWidgets);
-      // Bersihkan timer internal dart:io sebelum tes berakhir: flutter_test
-      // gagal di postTest bila ada Timer tertunda. Server WAJIB ditutup di
-      // badan tes (bukan tearDown) karena timer idle-nya periodik 2 menit;
-      // koneksi HTTP yang kembali ke pool membawa timer idle 15 detik yang
-      // harus dibiarkan habis lewat pump.
-      await tester.runAsync(() async {
-        await server?.close(force: true);
-      });
-      server = null;
-      await tester.pump(const Duration(seconds: 16));
-    },
-      createHttpClient: (context) =>
-          RealHttpOverrides().createHttpClient(context),
-    );
+    expect(find.text('Fitur Dalam Pengembangan'), findsOneWidget);
+    expect(find.text('Mengerti'), findsOneWidget);
+    await tester.tap(find.text('Mengerti'));
+    await tester.pumpAndSettle();
+    expect(find.text('Fitur Dalam Pengembangan'), findsNothing);
   });
 
   testWidgets('palet perintah Ctrl+K → pilih Riwayat → layar Riwayat',

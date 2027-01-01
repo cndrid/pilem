@@ -560,9 +560,7 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
     if (target == null || _busy) return;
     final onDownload = widget.onDownload;
     if (onDownload == null) {
-      ref
-          .read(toastProvider.notifier)
-          .showInfo('Unduhan', 'Unduhan dimulai di latar belakang.');
+      await showDownloadOnGoingDialog(context);
       return;
     }
     onDownload(target);

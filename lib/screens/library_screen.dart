@@ -260,8 +260,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                 label: 'Unduhan',
                                 count: downloads.length,
                                 active: _activeTab == _LibraryTab.downloads,
-                                onTap: () => setState(
-                                  () => _activeTab = _LibraryTab.downloads,
+                                onTap: () => unawaited(
+                                  showDownloadOnGoingDialog(context),
                                 ),
                               ),
                             ],

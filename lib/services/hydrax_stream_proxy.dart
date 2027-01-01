@@ -408,7 +408,8 @@ class HydraxStreamProxy {
 
   static const int defaultChunkSize = 2 * 1024 * 1024;
   static const int _maxSessions = 12;
-  static const int _maxCachedChunks = 4;
+  static const int _maxCachedChunks = 10;
+  static const int _prefetchAhead = 2;
 
   final Dio _dio;
   HttpServer? _server;
@@ -529,29 +530,35 @@ class HydraxStreamProxy {
       final maxPart = (totalSize - 1) ~/ cs;
 
       for (var part = firstPart; part <= lastPart; part++) {
-        // Prefetch 1 chunk ke depan agar pemutaran tidak tersendat antar batas 2 MiB.
-        if (part == firstPart && part + 1 <= maxPart) {
-          unawaited(_prefetchChunk(session, part + 1));
+        // Sliding-window prefetch: selalu siapkan 2 chunk ke depan di setiap
+        // batas 2 MiB agar pemutaran tidak tersendat di koneksi seluler.
+        for (var ahead = 1; ahead <= _prefetchAhead; ahead++) {
+          final nextPart = part + ahead;
+          if (nextPart <= maxPart) {
+            unawaited(_prefetchChunk(session, nextPart));
+          }
         }
-        final chunkBytes = await _getChunk(session, part);
         final partBaseOffset = part * cs;
+        final expectedPartLen = part == maxPart
+            ? totalSize - partBaseOffset
+            : cs;
         final sliceStart = start > partBaseOffset ? start - partBaseOffset : 0;
-        final partEndOffset = partBaseOffset + chunkBytes.length - 1;
-        final sliceEndExclusive = end < partEndOffset
+        final sliceEndExclusive = end < partBaseOffset + expectedPartLen - 1
             ? (end - partBaseOffset) + 1
-            : chunkBytes.length;
+            : expectedPartLen;
 
-        if (sliceEndExclusive <= sliceStart ||
-            sliceStart >= chunkBytes.length) {
+        if (sliceEndExclusive <= sliceStart) {
           break;
         }
-        final view = Uint8List.sublistView(
-          chunkBytes,
-          sliceStart,
-          sliceEndExclusive,
+
+        final written = await _writeChunkSlice(
+          session: session,
+          part: part,
+          sliceStart: sliceStart,
+          sliceEndExclusive: sliceEndExclusive,
+          res: res,
         );
-        res.add(view);
-        await res.flush();
+        if (!written) break;
       }
       await res.close();
     } catch (_) {
@@ -561,6 +568,80 @@ class HydraxStreamProxy {
     }
   }
 
+  String _chunkKey(HydraxStreamSession session, int part) =>
+      '${session.md5Id}|${session.resId}|${session.size}|$part';
+
+  void _storeChunk(String key, Uint8List bytes) {
+    _chunkCache.remove(key);
+    _chunkCache[key] = bytes;
+    while (_chunkCache.length > _maxCachedChunks) {
+      _chunkCache.remove(_chunkCache.keys.first);
+    }
+  }
+
+  Future<bool> _writeChunkSlice({
+    required HydraxStreamSession session,
+    required int part,
+    required int sliceStart,
+    required int sliceEndExclusive,
+    required HttpResponse res,
+  }) async {
+    final key = _chunkKey(session, part);
+    final cached = _chunkCache.remove(key);
+    if (cached != null) {
+      _chunkCache[key] = cached; // Refresh posisi LRU.
+      return _emitSliceFromBuffer(cached, sliceStart, sliceEndExclusive, res);
+    }
+    final existing = _inFlight[key];
+    if (existing != null) {
+      final bytes = await existing;
+      return _emitSliceFromBuffer(bytes, sliceStart, sliceEndExclusive, res);
+    }
+
+    // Chunk dingin yang langsung dibutuhkan mpv: alirkan byte seketika saat
+    // paket jaringan tiba agar tidak perlu menunggu 2 MiB selesai 100%.
+    final completer = Completer<Uint8List>();
+    completer.future.ignore();
+    _inFlight[key] = completer.future;
+    try {
+      final streamed = await _streamChunkFromCdn(
+        session: session,
+        part: part,
+        sliceStart: sliceStart,
+        sliceEndExclusive: sliceEndExclusive,
+        res: res,
+      );
+      _storeChunk(key, streamed.fullBytes);
+      if (!completer.isCompleted) {
+        completer.complete(streamed.fullBytes);
+      }
+      return streamed.wroteAny;
+    } catch (e, st) {
+      if (!completer.isCompleted) {
+        completer.completeError(e, st);
+      }
+      rethrow;
+    } finally {
+      _inFlight.remove(key);
+    }
+  }
+
+  bool _emitSliceFromBuffer(
+    Uint8List chunkBytes,
+    int sliceStart,
+    int sliceEndExclusive,
+    HttpResponse res,
+  ) {
+    final clampedEnd = sliceEndExclusive < chunkBytes.length
+        ? sliceEndExclusive
+        : chunkBytes.length;
+    if (clampedEnd <= sliceStart || sliceStart >= chunkBytes.length) {
+      return false;
+    }
+    res.add(Uint8List.sublistView(chunkBytes, sliceStart, clampedEnd));
+    return true;
+  }
+
   Future<void> _prefetchChunk(HydraxStreamSession session, int part) async {
     try {
       await _getChunk(session, part);
@@ -568,7 +649,7 @@ class HydraxStreamProxy {
   }
 
   Future<Uint8List> _getChunk(HydraxStreamSession session, int part) {
-    final key = '${session.md5Id}|${session.resId}|${session.size}|$part';
+    final key = _chunkKey(session, part);
     final cached = _chunkCache.remove(key);
     if (cached != null) {
       _chunkCache[key] = cached; // Refresh posisi LRU.
@@ -578,10 +659,7 @@ class HydraxStreamProxy {
     if (existing != null) return existing;
 
     final future = _fetchChunkFromCdn(session, part).then((bytes) {
-      _chunkCache[key] = bytes;
-      while (_chunkCache.length > _maxCachedChunks) {
-        _chunkCache.remove(_chunkCache.keys.first);
-      }
+      _storeChunk(key, bytes);
       return bytes;
     }).whenComplete(() {
       _inFlight.remove(key);
@@ -590,16 +668,104 @@ class HydraxStreamProxy {
     return future;
   }
 
-  Future<Uint8List> _fetchChunkFromCdn(
-    HydraxStreamSession session,
-    int part,
-  ) async {
+  List<String> _candidateDomains(HydraxStreamSession session) {
     final domains = <String>[
       session.domain,
       ...session.fallbackDomains.where((d) => d != session.domain),
     ];
+    // Bila hanya ada satu domain, izinkan satu kali coba ulang cepat.
+    if (domains.length == 1) {
+      domains.add(session.domain);
+    }
+    return domains;
+  }
+
+  Future<({Uint8List fullBytes, bool wroteAny})> _streamChunkFromCdn({
+    required HydraxStreamSession session,
+    required int part,
+    required int sliceStart,
+    required int sliceEndExclusive,
+    required HttpResponse res,
+  }) async {
     Object? lastError;
-    for (final domain in domains) {
+    for (final domain in _candidateDomains(session)) {
+      final url = buildHydraxChunkUrl(
+        domain: domain,
+        md5Id: session.md5Id,
+        resId: session.resId,
+        size: session.size,
+        chunkSize: session.chunkSize,
+        part: part,
+      );
+      var emittedToClient = false;
+      try {
+        final response = await _dio.get<dynamic>(
+          url,
+          options: Options(
+            responseType: ResponseType.stream,
+            headers: const {
+              'User-Agent': _hydraxUserAgent,
+              'Origin': 'https://playhydrax.com',
+              'Referer': 'https://playhydrax.com/',
+            },
+          ),
+        );
+        final data = response.data;
+        if (data is ResponseBody) {
+          final builder = BytesBuilder(copy: false);
+          var offset = 0;
+          await for (final packet in data.stream) {
+            if (packet.isEmpty) continue;
+            builder.add(packet);
+            final packetStart = offset;
+            final packetEnd = offset + packet.length;
+            offset = packetEnd;
+            if (packetEnd > sliceStart && packetStart < sliceEndExclusive) {
+              final localStart = sliceStart > packetStart
+                  ? sliceStart - packetStart
+                  : 0;
+              final localEnd = sliceEndExclusive < packetEnd
+                  ? sliceEndExclusive - packetStart
+                  : packet.length;
+              if (localEnd > localStart) {
+                emittedToClient = true;
+                res.add(Uint8List.sublistView(packet, localStart, localEnd));
+              }
+            }
+          }
+          final full = builder.takeBytes();
+          if (full.isNotEmpty) {
+            return (fullBytes: full, wroteAny: emittedToClient);
+          }
+        } else if (data is List<int> && data.isNotEmpty) {
+          final full = data is Uint8List ? data : Uint8List.fromList(data);
+          final wrote = _emitSliceFromBuffer(
+            full,
+            sliceStart,
+            sliceEndExclusive,
+            res,
+          );
+          return (fullBytes: full, wroteAny: wrote);
+        }
+      } catch (e) {
+        if (emittedToClient) {
+          // Sebagian byte sudah terkirim ke klien: jangan coba ulang domain
+          // lain di tengah respons yang sama agar byte tidak korup.
+          rethrow;
+        }
+        lastError = e;
+      }
+    }
+    throw lastError ??
+        const HttpException('Gagal mengambil potongan video Hydrax dari CDN.');
+  }
+
+  Future<Uint8List> _fetchChunkFromCdn(
+    HydraxStreamSession session,
+    int part,
+  ) async {
+    Object? lastError;
+    for (final domain in _candidateDomains(session)) {
       final url = buildHydraxChunkUrl(
         domain: domain,
         md5Id: session.md5Id,
@@ -622,7 +788,7 @@ class HydraxStreamProxy {
         );
         final data = response.data;
         if (data != null && data.isNotEmpty) {
-          return Uint8List.fromList(data);
+          return data is Uint8List ? data : Uint8List.fromList(data);
         }
       } catch (e) {
         lastError = e;

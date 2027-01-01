@@ -316,6 +316,10 @@ class _AppShellState extends ConsumerState<AppShell> {
 
   void _goTo(PilemScreen screen, {bool recordHistory = true}) {
     final current = ref.read(navigationProvider);
+    if (screen == PilemScreen.downloads) {
+      unawaited(showDownloadOnGoingDialog(context));
+      return;
+    }
     if (recordHistory) {
       if (screen == PilemScreen.home) {
         _screenHistory.clear();
@@ -551,31 +555,8 @@ class _AppShellState extends ConsumerState<AppShell> {
   }
 
   Future<void> _handleDownload(Title title, Release release) async {
-    try {
-      await ref.read(downloadServiceProvider).startDownload(
-        release,
-        title.title,
-        subjectId: title.subjectId,
-        releaseYear: title.releaseYear,
-        seasonNumber: release.seasonNumber,
-        episodeNumber: release.episodeNumber,
-      );
-    } on ProviderException catch (e) {
-      if (!mounted) return;
-      ref.read(toastProvider.notifier).showError('Gagal mengunduh', e.userMessage);
-      return;
-    } catch (_) {
-      if (!mounted) return;
-      ref
-          .read(toastProvider.notifier)
-          .showError('Gagal mengunduh', 'Provider sedang sibuk, coba lagi.');
-      return;
-    }
     if (!mounted) return;
-    ref
-        .read(toastProvider.notifier)
-        .showSuccess('Unduhan dimulai', '"${title.title}" sedang diunduh.');
-    _goTo(PilemScreen.downloads);
+    await showDownloadOnGoingDialog(context);
   }
 
   // -- Riwayat / Favorit ---------------------------------------------------------
@@ -1354,4 +1335,54 @@ class _ToastCard extends ConsumerWidget {
       ),
     );
   }
+}
+
+/// Popup sementara saat pengguna mengetuk tombol atau menu Unduhan.
+Future<void> showDownloadOnGoingDialog(BuildContext context) {
+  return showDialog<void>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      backgroundColor: PilemColors.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: const BorderSide(color: PilemColors.border),
+      ),
+      title: const Row(
+        children: [
+          Icon(Icons.construction_rounded, color: PilemColors.accent, size: 22),
+          SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              'Fitur Dalam Pengembangan',
+              style: TextStyle(
+                color: PilemColors.text,
+                fontSize: 17,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
+      ),
+      content: const Text(
+        'Fitur Unduhan saat ini masih dalam tahap perbaikan (on going) dan akan segera tersedia kembali.',
+        style: TextStyle(
+          color: PilemColors.textMuted,
+          fontSize: 14,
+          height: 1.45,
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(dialogContext).pop(),
+          child: const Text(
+            'Mengerti',
+            style: TextStyle(
+              color: PilemColors.accent,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
 }

@@ -281,31 +281,110 @@ void main() {
     });
   });
 
-  group('kualitas default HDPlay4u', () {
-    test('pickPreferredRelease memilih 720p, bukan 1080p', () {
-      const releases = [
-        Release(
-          provider: 'hdplay4u',
-          filename: 'Film 1080p',
-          quality: ReleaseQuality.p1080,
-        ),
-        Release(
-          provider: 'hdplay4u',
-          filename: 'Film 720p',
-          quality: ReleaseQuality.p720,
-        ),
-        Release(
-          provider: 'hdplay4u',
-          filename: 'Film 480p',
-          quality: ReleaseQuality.p480,
-        ),
-      ];
-      expect(pickPreferredRelease(releases)?.quality, ReleaseQuality.p720);
-      // Tanpa 720p, fallback 1080p.
-      expect(
-        pickPreferredRelease([releases.first, releases.last])?.quality,
-        ReleaseQuality.p1080,
+  group('kualitas default HDPlay4u & PusatFilm21', () {
+    test('pickPreferredRelease memilih 720p, bukan 1080p untuk HDPlay4u dan PusatFilm21', () {
+      for (final provider in const ['hdplay4u', 'pusatfilm21']) {
+        final releases = [
+          Release(
+            provider: provider,
+            filename: 'Film 1080p',
+            quality: ReleaseQuality.p1080,
+          ),
+          Release(
+            provider: provider,
+            filename: 'Film 720p',
+            quality: ReleaseQuality.p720,
+          ),
+          Release(
+            provider: provider,
+            filename: 'Film 480p',
+            quality: ReleaseQuality.p480,
+          ),
+        ];
+        expect(pickPreferredRelease(releases)?.quality, ReleaseQuality.p720);
+        // Tanpa 720p, fallback 1080p.
+        expect(
+          pickPreferredRelease([releases.first, releases.last])?.quality,
+          ReleaseQuality.p1080,
+        );
+      }
+    });
+  });
+
+  group('HlsRefererProxy prefetch & retry', () {
+    test('mem-prefetch 2 segmen berikutnya dan retry 1x saat upstream 503', () async {
+      final hits = <String, int>{};
+      final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => upstream.close(force: true));
+      upstream.listen((req) async {
+        final path = req.uri.path;
+        hits[path] = (hits[path] ?? 0) + 1;
+        final res = req.response;
+        switch (path) {
+          case '/v.m3u8':
+            res.write('#EXTM3U\n'
+                '#EXTINF:4.0,\n/s1.ts\n'
+                '#EXTINF:4.0,\n/s2.ts\n'
+                '#EXTINF:4.0,\n/s3.ts\n'
+                '#EXT-X-ENDLIST\n');
+          case '/s1.ts':
+            // Gagal 503 sekali, lalu sukses pada percobaan retry internal.
+            if (hits[path] == 1) {
+              res.statusCode = HttpStatus.serviceUnavailable;
+              res.write('busy');
+            } else {
+              res.add(List<int>.filled(64, 1));
+            }
+          case '/s2.ts':
+            res.add(List<int>.filled(64, 2));
+          case '/s3.ts':
+            res.add(List<int>.filled(64, 3));
+          default:
+            res.statusCode = HttpStatus.notFound;
+        }
+        await res.close();
+      });
+
+      final proxy = HlsRefererProxy();
+      addTearDown(proxy.close);
+      final variantUrl = await proxy.register(
+        'http://127.0.0.1:${upstream.port}/v.m3u8',
+        headers: const {'Referer': 'https://hdplay4u.net/'},
       );
+
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+      final vRes = await (await client.getUrl(Uri.parse(variantUrl))).close();
+      final vBody = await vRes.transform(utf8.decoder).join();
+      final segUrls = vBody
+          .split('\n')
+          .where((l) => l.startsWith('http://127.0.0.1:'))
+          .toList();
+      expect(segUrls.length, 3);
+
+      // Minta segmen 1: harus retry 503 sekali, lalu otomatis prefetch s2 & s3.
+      final s1Res = await (await client.getUrl(Uri.parse(segUrls[0]))).close();
+      expect(s1Res.statusCode, HttpStatus.ok);
+      final s1Bytes = await s1Res.fold<List<int>>([], (a, b) => a..addAll(b));
+      expect(s1Bytes, List<int>.filled(64, 1));
+      expect(hits['/s1.ts'], 2);
+
+      // Beri waktu singkat untuk prefetch paralel s2 & s3 selesai.
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(hits['/s2.ts'], 1);
+      expect(hits['/s3.ts'], 1);
+
+      // Minta s2 & s3 lewat proxy: harus dilayani dari cache tanpa hit upstream lagi.
+      final s2Res = await (await client.getUrl(Uri.parse(segUrls[1]))).close();
+      final s2Bytes = await s2Res.fold<List<int>>([], (a, b) => a..addAll(b));
+      expect(s2Bytes, List<int>.filled(64, 2));
+
+      final s3Res = await (await client.getUrl(Uri.parse(segUrls[2]))).close();
+      final s3Bytes = await s3Res.fold<List<int>>([], (a, b) => a..addAll(b));
+      expect(s3Bytes, List<int>.filled(64, 3));
+
+      expect(hits['/s2.ts'], 1);
+      expect(hits['/s3.ts'], 1);
     });
   });
 }

@@ -2250,6 +2250,99 @@ document.getElementById('robotlink').innerHTML = "//streamtape.net/get_video" + 
     );
 
     test(
+      'HydraxStreamProxy mengalirkan ResponseBody & sliding-window prefetch lintas 4 chunk',
+      () async {
+        const chunkSize = 16;
+        final fullPayload = Uint8List.fromList(
+          List.generate(60, (i) => (33 + i) % 256),
+        );
+        final hits = <int, int>{};
+        final partUrls = <String, int>{
+          for (var p = 0; p < 4; p++)
+            buildHydraxChunkUrl(
+              domain: 'cdn1.sssrr.org',
+              md5Id: 222,
+              resId: 7,
+              size: fullPayload.length,
+              chunkSize: chunkSize,
+              part: p,
+            ): p,
+        };
+
+        final cdnDio = Dio();
+        cdnDio.interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (options, handler) {
+              final part = partUrls[options.uri.toString()];
+              if (part == null) {
+                handler.reject(_connectionError(options));
+                return;
+              }
+              hits[part] = (hits[part] ?? 0) + 1;
+              final start = part * chunkSize;
+              final end = (start + chunkSize).clamp(0, fullPayload.length);
+              final bytes = fullPayload.sublist(start, end);
+              if (options.responseType == ResponseType.stream) {
+                final mid = bytes.length ~/ 2;
+                handler.resolve(
+                  Response(
+                    requestOptions: options,
+                    statusCode: 200,
+                    data: ResponseBody(
+                      Stream<Uint8List>.fromIterable([
+                        bytes.sublist(0, mid),
+                        bytes.sublist(mid),
+                      ]),
+                      200,
+                    ),
+                  ),
+                );
+              } else {
+                handler.resolve(
+                  Response(
+                    requestOptions: options,
+                    statusCode: 200,
+                    data: bytes,
+                  ),
+                );
+              }
+            },
+          ),
+        );
+
+        final proxy = HydraxStreamProxy(dio: cdnDio);
+        addTearDown(proxy.close);
+
+        final localUrl = await proxy.registerSession(
+          HydraxStreamSession(
+            md5Id: 222,
+            resId: 7,
+            size: fullPayload.length,
+            domain: 'cdn1.sssrr.org',
+            chunkSize: chunkSize,
+          ),
+        );
+
+        final client = HttpClient();
+        addTearDown(() => client.close(force: true));
+
+        final req = await client.openUrl('GET', Uri.parse(localUrl));
+        req.headers.set('Range', 'bytes=0-');
+        final res = await req.close();
+        expect(res.statusCode, 206);
+        final received = <int>[];
+        await for (final chunk in res) {
+          received.addAll(chunk);
+        }
+        expect(received, fullPayload);
+        // Setiap chunk (0..3) hanya diambil tepat 1x (deduplikasi + cache).
+        for (var p = 0; p < 4; p++) {
+          expect(hits[p], 1);
+        }
+      },
+    );
+
+    test(
       'PusatFilmClient memprioritaskan Hydrax di atas Streamtape saat tersedia',
       () async {
         final hydraxHtml = buildMockHydraxHtml(

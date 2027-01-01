@@ -85,7 +85,7 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
     late final mk.Player created;
     created = mk.Player(
       configuration: mk.PlayerConfiguration(
-        bufferSize: isMobilePlatform ? 64 * 1024 * 1024 : 128 * 1024 * 1024,
+        bufferSize: isMobilePlatform ? 32 * 1024 * 1024 : 64 * 1024 * 1024,
         ready: () => _applyStreamingProperties(created),
       ),
     );
@@ -99,15 +99,19 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
     final platform = player.platform;
     if (platform is! mk.NativePlayer) return;
     final props = <String, String>{
-      'network-timeout': '20',
+      'network-timeout': '15',
       'cache': 'yes',
       'cache-on-disk': 'no',
-      'demuxer-readahead-secs': isMobilePlatform ? '30' : '60',
+      'demuxer-readahead-secs': isMobilePlatform ? '20' : '30',
       'demuxer-max-back-bytes': isMobilePlatform
-          ? '${24 * 1024 * 1024}'
-          : '${48 * 1024 * 1024}',
+          ? '${12 * 1024 * 1024}'
+          : '${24 * 1024 * 1024}',
       'cache-pause-initial': 'yes',
-      'cache-pause-wait': '2',
+      'cache-pause-wait': '1',
+      // Mulai stream HLS adaptif di sekitar 720p (~2 Mbps) agar tidak sempat
+      // mengunduh segmen 1080p/4K dulu lalu buang buffer saat _onVideoTracks
+      // menurunkan ke maxHeight. Pengguna tetap bisa naik ke 1080p manual.
+      'hls-bitrate': '2000000',
       // JANGAN pasang `reconnect_at_eof=1`: pada stream HLS (HDPlay4u)
       // setiap playlist varian dan segmen berakhir dengan EOF normal;
       // reconnect_at_eof=1 memaksa FFmpeg retry 0s/1s/3s di tiap file
@@ -1807,7 +1811,12 @@ class PlaybackService extends Notifier<PlaybackState> {
       }
     }
     _currentPosition = value;
-    if (state.position != value) {
+    final deltaMs = (value.inMilliseconds - state.position.inMilliseconds)
+        .abs();
+    if (state.position != value &&
+        (value == Duration.zero ||
+            deltaMs >= 500 ||
+            value.inSeconds != state.position.inSeconds)) {
       state = state.copyWith(position: value);
     }
     unawaited(_saveProgress());

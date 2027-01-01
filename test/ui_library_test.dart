@@ -301,8 +301,10 @@ void main() {
 
       await tester.tap(find.text('Unduhan'));
       await tester.pumpAndSettle();
-      expect(find.text('Belum ada unduhan'), findsOneWidget);
-      expect(find.text('Jelajahi Beranda'), findsOneWidget);
+      expect(find.text('Fitur Dalam Pengembangan'), findsOneWidget);
+      expect(find.text('Mengerti'), findsOneWidget);
+      await tester.tap(find.text('Mengerti'));
+      await tester.pumpAndSettle();
     });
   });
 
