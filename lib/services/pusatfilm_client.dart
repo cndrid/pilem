@@ -799,8 +799,8 @@ Future<InternetAddress?> _fetchDohAddress(String host) async {
 Dio createPusatFilmDio() {
   final dio = Dio(
     BaseOptions(
-      connectTimeout: const Duration(seconds: 5),
-      receiveTimeout: const Duration(seconds: 12),
+      connectTimeout: const Duration(seconds: 10),
+      receiveTimeout: const Duration(seconds: 15),
       headers: {'User-Agent': pusatFilmBrowserUserAgent},
       maxRedirects: 5,
     ),
@@ -808,7 +808,9 @@ Dio createPusatFilmDio() {
   dio.httpClientAdapter = IOHttpClientAdapter(
     createHttpClient: () {
       final client = HttpClient();
-      client.connectionTimeout = const Duration(seconds: 5);
+      client.connectionTimeout = const Duration(seconds: 10);
+      client.idleTimeout = const Duration(seconds: 30);
+      client.maxConnectionsPerHost = 6;
       client.connectionFactory =
           (Uri uri, String? proxyHost, int? proxyPort) async {
             final host = uri.host;
