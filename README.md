@@ -1,73 +1,39 @@
-<div align="center">
-
 # Pilem
 
 **Buka. Pilih. Nonton.**
 
-Aplikasi film dan serial untuk Android dan Windows. Tanpa akun, tanpa iklan,
-tanpa ribet memilih server — Pilem yang mencarikan sumber terbaiknya.
+Pilem adalah aplikasi film, serial, dan anime untuk Android dan Windows. Tanpa akun, tanpa ribet: buka aplikasinya, pilih judulnya, langsung nonton dengan subtitle Indonesia.
 
-[![Flutter](https://img.shields.io/badge/Flutter-02569B?style=flat&logo=flutter&logoColor=white)](https://flutter.dev)
-[![Dart](https://img.shields.io/badge/Dart-0175C2?style=flat&logo=dart&logoColor=white)](https://dart.dev)
-[![License: MIT](https://img.shields.io/badge/License-MIT-19C57D.svg)](LICENSE)
+## Download
 
-</div>
+- **Android:** [pilem-android.apk](https://github.com/cndrid/pilem/releases/latest/download/pilem-android.apk)
+- **Windows:** [pilem-windows.exe](https://github.com/cndrid/pilem/releases/latest/download/pilem-windows.exe)
 
-## Tampilan
+Tombol di atas selalu mengarah ke rilis terbaru.
 
-| Beranda | Cari | Perpustakaan | Detail |
-| --- | --- | --- | --- |
-| ![Beranda](docs/screenshots/beranda.jpg) | ![Cari](docs/screenshots/cari.jpg) | ![Perpustakaan](docs/screenshots/perpustakaan.jpg) | ![Detail](docs/screenshots/detail.jpg) |
+## Tangkapan Layar
+
+| Beranda | Pencarian | Detail & Nonton Bareng |
+|---|---|---|
+| ![Beranda](docs/screenshots/beranda.jpg) | ![Pencarian](docs/screenshots/pencarian.jpg) | ![Detail](docs/screenshots/detail.jpg) |
+
+![Pemutar](docs/screenshots/pemutar.jpg)
 
 ## Fitur
 
-- **Beranda editorial** — hero poster penuh yang bergeser otomatis, tab
-  kategori, Lanjut Nonton dengan bilah kemajuan, dan baris judul bergeser
-  menyamping.
-- **Pencarian memaafkan** — ketik sebagian judul saja, Pilem yang mencarikan.
-  Filter genre, tahun, dan negara.
-- **Detail lengkap** — backdrop besar, chip kualitas dan genre, sinopsis,
-  watchlist, unduh, bagikan, trailer, dan judul mirip.
-- **Perpustakaan pribadi** — lanjut nonton, daftar tonton, unduhan, dan
-  riwayat, semua tersimpan lokal di perangkat.
-- **Pemutar layar penuh** — langsung landscape saat film diputar, dengan
-  satu tombol pengaturan untuk kecepatan, kualitas, trek audio, dan subtitle
-  (termasuk unduh subtitle dan atur tampilan subtitle), pilihan rasio aspek,
-  kunci sentuhan, dan kapsul episode berikutnya yang muncul menjelang film
-  selesai.
-- **Sumber otomatis** — film Indonesia dan film barat diarahkan ke sumber
-  yang tepat, dengan failover diam-diam bila satu sumber bermasalah. Pengguna
-  tidak perlu tahu atau memilih server.
-- **Subtitle otomatis** — subtitle dicocokkan ke judul yang sedang diputar,
-  lengkap dengan pengaturan ukuran, warna, dan posisi teks.
-- **Unduhan** — simpan film atau episode untuk ditonton offline.
-- **Tanpa akun, tanpa cloud** — semua data tinggal di perangkatmu.
+- **Beranda hidup** — hero judul yang sedang ramai, kategori Semua / Film / Serial / Anime / Film Indonesia, dan baris rekomendasi.
+- **Pencarian relevan** — hasil diurutkan dari yang paling cocok, dengan filter genre dan tahun.
+- **Nonton Bareng** — buat ruangan berkode 6 digit, sampai 4 orang nonton barengan; host mengendalikan putar/jeda/lompat, peserta tersinkron otomatis, lengkap dengan chat dan badge pesan belum dibaca.
+- **Pemutar lengkap** — pinch zoom sampai 3x, Picture-in-Picture (Android), notifikasi media, kunci sentuhan, rasio aspek, kecepatan putar, dan episode berikutnya.
+- **Lanjutkan nonton** — posisi terakhir tersimpan; ganti resolusi di tengah film tidak mengulang dari awal.
+- **Subtitle beres** — subtitle online tanpa perlu mengisi API key, plus muat file subtitle lokal (.srt, .vtt, .ass, .ssa, .sub) lewat pemilih file.
+- **Perpustakaan** — watchlist, lanjut nonton, dan unduhan, semua tersimpan lokal di perangkat.
+- **Tanpa akun** — tidak ada login; data tontonanmu tidak meninggalkan perangkat.
 
 ## Teknologi
 
-- [Flutter](https://flutter.dev) + Dart, satu kode untuk Android dan Windows
-- [Riverpod](https://riverpod.dev) untuk state management
-- [Drift](https://drift.simonbinder.eu) (SQLite lokal) untuk perpustakaan,
-  riwayat, dan unduhan
-- [media_kit](https://github.com/media-kit/media-kit) (libmpv) sebagai
-  pemutar internal
-- Metadata diperkaya dari TMDB
-
-## Menjalankan dari kode sumber
-
-```bash
-flutter pub get
-flutter run            # Android
-flutter run -d windows # Windows
-```
-
-Build rilis:
-
-```bash
-flutter build apk --release
-flutter build windows --release
-```
+Flutter (Android & Windows) dengan pemutar internal berbasis libmpv.
 
 ## Lisensi
 
-[MIT](LICENSE) © 2026 Chandra Wirawan
+MIT — lihat [LICENSE](LICENSE).
