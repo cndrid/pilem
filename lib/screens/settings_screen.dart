@@ -18,7 +18,7 @@ import '../widgets/pilem_glass.dart';
 import '../widgets/poster_card.dart';
 
 /// Versi aplikasi saat ini (sama dengan `version` di pubspec.yaml).
-const String pilemCurrentVersion = '1.0.13';
+const String pilemCurrentVersion = '1.0.14';
 
 /// Repo rilis GitHub Pilem (cek pembaruan manual, tanpa self-update).
 const String _releasesApiUrl =
